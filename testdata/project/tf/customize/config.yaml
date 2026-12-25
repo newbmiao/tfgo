@@ -1,0 +1,11 @@
+schemaVersion: 1
+sourcePolicies:
+  all: [common.rego]
+  infra: [environment.rego]
+workspace:
+  defaultStack: platform
+  interactiveDefault: plan
+  profile: project
+  targetSource: local
+  environmentOrder: [uat, prod]
+  requireVars: true

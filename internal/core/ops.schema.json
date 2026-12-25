@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object", "additionalProperties": false,
+  "$defs": {
+    "list": {"type":"array","uniqueItems":true,"items":{"type":"string","minLength":1}},
+    "mapping": {"type":"object","additionalProperties":{"type":"string","minLength":1}}
+  },
+  "properties": {
+    "allow":{"type":"object","propertyNames":{"pattern":"^[^/]+$"},"additionalProperties":{"$ref":"#/$defs/list"}},
+    "log":{"type":"object","additionalProperties":false,"properties":{
+      "flags":{"$ref":"#/$defs/list","items":{"pattern":"^--[a-zA-Z0-9-]+$"}},
+      "skip":{"$ref":"#/$defs/list"},
+      "values":{"type":"object","propertyNames":{"pattern":"^--[a-zA-Z0-9-]+$"},
+        "additionalProperties":{"$ref":"#/$defs/list","items":{"pattern":"^[a-zA-Z0-9_.-]+$"}}}
+    }},
+    "exclude":{"$ref":"#/$defs/list"},
+    "examples":{"$ref":"#/$defs/list"},
+    "routes":{"$ref":"#/$defs/mapping","propertyNames":{"pattern":"^[a-zA-Z0-9_.-]+ [a-zA-Z0-9_.-]+$"}},
+    "python":{"$ref":"#/$defs/mapping"},
+    "search":{"$ref":"#/$defs/mapping"},
+    "catalog":{"type":"string","pattern":"[.]json$"}
+  }
+}

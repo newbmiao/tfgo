@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'">
+<title>tfgo · Audit history</title>
+<style>
+.bar,form,summary{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+h1{margin:10px 0}.bar span{color:var(--muted)}
+form{margin:10px 0 24px}label{flex:1;min-width:160px;font-size:13px;font-weight:600}
+input{width:100%;display:block;margin-top:6px}button{align-self:end}
+section{background:white;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+section > *+*{border-top:1px solid var(--line)}.run-line{display:flex;align-items:center;flex-wrap:wrap;gap:14px;padding:16px 16px 16px 37px}.run-line strong{min-width:22%}.run-line a{margin-left:auto} [hidden]{display:none!important}
+summary:before{content:"›";font-size:18px;color:var(--accent)}
+details[open] summary:before{transform:rotate(90deg)}time,small{color:#5b7084;font-size:13px}
+summary strong{min-width:22%}em{font:600 12px system-ui;background:#e7effa;color:#345981;padding:5px 9px;border-radius:5px}
+em[data-state=PARTIAL],em[data-state^=FAIL],em[data-state=CANCELLED]{background:#fff0e6;color:#963f14}
+em[data-state=APPLIED]{background:#dff7ee;color:#146549}summary code{margin-left:auto}
+article{padding:4px 42px 18px;overflow-wrap:anywhere}article code{display:block;margin:5px 0}
+a{color:#126455}p{color:#53677e}#empty{padding:20px;text-align:center}
+</style></head><body>
+<header class="tf-top"><div><b>tfgo</b> / Audit history {{if .Live}}<a class="tf-link" href="index.html">Workspace explorer</a>{{end}} <small>{{if .Live}}Live{{else}}Snapshot{{end}} · {{.Stamp}}</small></div></header>
+<main class="tf-content"><div class="bar"><h1>Audit history</h1><span id="count" aria-live="polite"></span></div>
+<form><label>Stack<input id="stack" type="search" placeholder="All stacks"></label>
+<label>Environment<input id="env" type="search" placeholder="All environments"></label>
+<label>Source<input id="source" type="search" placeholder="CLI, menu, agent"></label>
+<label>Resource or status<input id="resource" type="search" placeholder="Address or FAILED"></label><button type="reset">Clear</button></form>
+<section>{{range .Rows}}{{$details := .Changes.Details}}
+{{if or $details .Execution}}<details data-key="{{.RunID}}/{{.Timestamp.UnixNano}}/{{.Layer}}/{{.Stack}}/{{.Env}}/{{.Command}}" data-stack="{{.Stack}}" data-env="{{.Env}}" data-source="{{.Source}}" {{if ge .Version 2}}data-ms="{{.DurationMS.Total}}"{{end}}><summary>{{else}}<div class="run-line" data-stack="{{.Stack}}" data-env="{{.Env}}" data-source="{{.Source}}" {{if ge .Version 2}}data-ms="{{.DurationMS.Total}}"{{end}} title="{{.Metrics}} · {{.Source}}">{{end}}
+<time>{{.Timestamp.Format "Jan 02 · 15:04:05"}}</time>
+<strong>{{.Workspace}}</strong>
+{{.Command}} <em data-state="{{.Outcome}}">{{.Outcome}}</em>
+<small title="{{.Metrics}}">{{.Total}} · {{.Source}}</small>
+{{with .Summary}}<code>Plan {{.}}</code>{{end}} {{with .Execution.Summary}}<code>Apply {{.}}</code>{{end}}
+{{with .Review}}<a class="tf-link" href="{{.}}" target="_blank" rel="noopener">Open review ↗</a>{{end}}
+{{if or $details .Execution}}</summary>
+<article><p>{{.Metrics}} · {{.Source}} · Run {{.RunID}}</p>
+{{with .PlanID}}<b>Plan {{.}}</b>{{end}}
+<div class="resources">{{range $details}}<code>{{.}}</code>{{end}}{{range .Execution.Details}}<code>{{.}}</code>{{end}}</div>
+</article></details>{{else}}
+</div>
+{{end}}{{end}}
+<div id="empty">No matching runs</div></section>
+<p>Apply operations · ✓ Success　✗ Failed　? Unknown　○ Not started. Planned actions show intent only.　+ Create　~ Update　− Delete　± Replace</p></main>
+<script>
+const form=document.querySelector("form"), rows=[...document.querySelectorAll("[data-stack]")];
+function filter(){
+ const match=(key,value)=>value.toLowerCase().includes(document.getElementById(key).value.trim().toLowerCase());
+ const times=[];
+ for(const row of rows){
+ row.hidden=!(match("stack",row.dataset.stack)&&match("env",row.dataset.env)&&match("source",row.dataset.source)&&match("resource",row.querySelector(".resources")?.textContent||""));
+ if(!row.hidden)times.push(Number(row.dataset.ms));
+ }
+ const n=times.length;
+ document.getElementById("empty").hidden=n>0;
+ document.getElementById("count").textContent=n+(n===1?" run":" runs")+runStats(times);
+}
+/* page-state */
+form.oninput=filter;form.onreset=()=>setTimeout(filter);form.onsubmit=e=>e.preventDefault();remember(rows,filter);
+</script></body></html>

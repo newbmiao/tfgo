@@ -1,0 +1,6 @@
+resources:
+  demo_worker:
+    label: Worker
+    name: display_name
+outputs:
+  scalars: [region]

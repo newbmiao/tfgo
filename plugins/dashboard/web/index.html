@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en" data-projection="tfgo-v1">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>Terraform · Workspace Explorer</title>
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'"
+  /><style>/* dashboard-style */</style>
+  <aside>
+    <strong
+      ><svg width="28" height="30" viewBox="0 0 28 30" fill="var(--lavender)">
+        <path
+          d="M0 0l8 4.5v9L0 9zm10 5.5 8 4.5v9l-8-4.5zm0 11 8 4.5v9l-8-4.5z"
+        />
+        <path fill="var(--accent)" d="M20 10l8-4.5v9L20 19z" /></svg
+      >tfgo · Explorer</strong
+    >
+    <nav></nav>
+  </aside>
+  <main>
+    <header>
+      <button id="menu" onclick="$('aside').classList.toggle('open')">
+        ☰
+      </button>
+      <label
+        ><svg
+          width="17"
+          height="17"
+          viewBox="0 0 20 20"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+        >
+          <circle cx="8" cy="8" r="6" />
+          <path d="M13 13l5 5" />
+        </svg>
+        <input
+          id="find"
+          type="search"
+          autocomplete="off"
+          placeholder="Search resources, outputs, stacks, environments, groups or modules…"
+          aria-label="Search results"
+        /><kbd>/</kbd></label
+      >
+      HISTORY_LINK
+      <small>STAMP_HERE</small>
+    </header>
+    <section>
+      <div class="bar">
+        <h1></h1>
+        <small id="coverage"></small><span id="health"></span
+        ><small id="stamp" class="right"></small
+        ><button
+          id="internal"
+          role="switch"
+          aria-checked="false"
+          onclick="toggleInternal()"
+        >
+          Show Terraform internals
+        </button>
+      </div>
+      <details id="reviews"><summary>Plan Reviews</summary><div></div></details>
+      <details id="runs" hidden></details>
+      <div id="tabs"></div>
+      <div id="toast" role="status"></div>
+      <article>
+        <div class="bar" id="filters"></div>
+        <div id="grid">
+          <table>
+            <thead></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <footer></footer>
+      </article>
+      <p>
+        Local Terraform state. Cloud availability is not checked. Press
+        / to search or Esc to clear.
+      </p>
+    </section>
+  </main>
+  <!-- prettier-ignore -->
+  <script id="inventory" type="application/json">DATA_HERE</script>
+  <script>
+/* page-state */
+/* dashboard-script */
+</script>
+</html>

@@ -1,0 +1,41 @@
+:root {
+  --ink: #262136;
+  --accent: #7b42bc;
+  --tint: #f5effc;
+  --selected: #ebdffa;
+  --lavender: #d9baff;
+  --surface: #f8f7fb;
+  --line: #e4dfec;
+  --muted: #625c72;
+  --success: #086447;
+  --success-bg: #e4f6ee;
+  --warning: #854900;
+  --warning-bg: #fff1d9;
+  --danger: #a02838;
+  --danger-bg: #ffebef;
+  --navy: #241838;
+  color-scheme: light;
+}
+* { box-sizing: border-box }
+body { margin: 0; font: 15px/1.55 system-ui, sans-serif; background: var(--surface); color: var(--ink) }
+code, kbd, time { font-family: ui-monospace, monospace; font-variant-numeric: tabular-nums }
+a { color: var(--accent); text-underline-offset: 3px }
+summary, button { cursor: pointer }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
+.tf-top { background: var(--navy); color: white }
+.tf-top > div, .tf-content { width: min(100%, 1120px); padding: 22px clamp(16px, 4vw, 32px); margin: auto }
+.tf-top > div { display: flex; gap: 16px; flex-wrap: wrap; align-items: center }
+.tf-top b { color: var(--lavender); font: 700 20px ui-monospace, monospace }
+.tf-top small { margin-left: auto; color: #ddd5ed }
+.tf-top a { color: var(--lavender) }
+.tf-link { font-weight: 600; white-space: nowrap; font-size: 13px }
+.tf-content h1 { font-size: clamp(22px, 4vw, 30px); letter-spacing: -.035em; overflow-wrap: anywhere }
+.tf-content input, .tf-content select, .tf-content button { font: inherit; padding: 10px 12px; border: 1px solid #c9bfd9; border-radius: 7px; background: white; color: inherit; min-width: 0 }
+.tf-content details { overflow-wrap: anywhere }
+.tf-content summary { padding: 16px }
+.tf-content summary:hover, .tf-content details[open] > summary { background: var(--tint) }
+.tf-badge { display: inline-block; border-radius: 5px; padding: 2px 7px; font: 600 12px/1.5 system-ui, sans-serif; color: var(--muted); background: #efedf4; overflow-wrap: anywhere }
+.tf-badge.ok { color: var(--success); background: var(--success-bg) }
+.tf-badge.warn { color: var(--warning); background: var(--warning-bg) }
+.tf-badge.error { color: var(--danger); background: var(--danger-bg) }
+.tf-badge.change { color: #62329c; background: var(--tint) }

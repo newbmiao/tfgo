@@ -1,0 +1,9 @@
+allow:
+  check: [status.sh]
+log:
+  flags: [--brief]
+  values:
+    --region: [east, west]
+  skip: [status]
+routes:
+  check status: scripts/check/status.sh

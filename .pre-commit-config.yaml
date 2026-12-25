@@ -1,0 +1,59 @@
+repos:
+  - repo: local
+    hooks:
+      - id: check-merge-conflict
+        name: Check merge conflicts
+        language: python
+        additional_dependencies: &checks [pre-commit-hooks==6.0.0]
+        entry: check-merge-conflict --assume-in-merge
+        types: [text]
+      - id: check-yaml
+        name: Check YAML
+        language: python
+        additional_dependencies: *checks
+        entry: check-yaml
+        types: [yaml]
+      - id: check-json
+        name: Check JSON
+        language: python
+        additional_dependencies: *checks
+        entry: check-json
+        types: [json]
+      - id: gitleaks
+        name: Scan staged changes for secrets
+        language: golang
+        additional_dependencies: &scanner [github.com/zricethezav/gitleaks/v8@v8.28.0]
+        entry: gitleaks git --pre-commit --redact --staged
+        pass_filenames: false
+        stages: [pre-commit]
+      - id: scan-checkout
+        name: Scan clean checkout for secrets
+        language: golang
+        additional_dependencies: *scanner
+        entry: gitleaks dir --redact .
+        pass_filenames: false
+        stages: [manual]
+      - id: gofmt
+        name: Check Go formatting
+        language: system
+        entry: >-
+          bash -ec 'files=$(gofmt -l "$@"); if [[ -n "$files" ]]; then echo "$files"; exit 1; fi' --
+        types: [go]
+      - id: go-mod-tidy
+        name: Check Go module files
+        language: system
+        entry: bash -ec 'go mod tidy -diff && go -C parity/browser mod tidy -diff'
+        files: '\.(go|mod|sum)$'
+        pass_filenames: false
+      - id: go-vet
+        name: Vet Go code
+        language: system
+        entry: bash -ec 'go vet ./... && go -C parity/browser vet ./...'
+        files: '\.(go|mod|sum)$'
+        pass_filenames: false
+      - id: go-test
+        name: Run Go tests
+        language: system
+        entry: go test ./...
+        files: '^(cmd|internal|plugins|testdata|parity/(?!browser/))|^go\.(mod|sum)$'
+        pass_filenames: false
