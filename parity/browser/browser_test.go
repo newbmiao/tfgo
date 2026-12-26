@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +38,14 @@ func TestBrowser(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v %s", err, out)
 	}
-	ctx, cancel := cd.NewContext(t.Context())
+	parent := t.Context()
+	if path := os.Getenv("TFGO_TEST_CHROME"); path != "" {
+		opts := append(slices.Clone(cd.DefaultExecAllocatorOptions[:]), cd.ExecPath(path))
+		var cancel context.CancelFunc
+		parent, cancel = cd.NewExecAllocator(parent, opts...)
+		defer cancel()
+	}
+	ctx, cancel := cd.NewContext(parent)
 	defer cancel()
 	b := browser{t, ctx, root, bin}
 	b.must(cd.Listen(ctx, func(ev any) {

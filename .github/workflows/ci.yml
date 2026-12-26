@@ -29,6 +29,9 @@ jobs:
           SKIP: gitleaks
         run: pre-commit run --all-files
       - name: Test in headless Chrome
+        env:
+          # Ubuntu's AppArmor profile allows this Chrome binary to use its sandbox.
+          TFGO_TEST_CHROME: /usr/bin/google-chrome
         run: go -C parity/browser test ./...
       - name: Test versioned installs
         run: |
