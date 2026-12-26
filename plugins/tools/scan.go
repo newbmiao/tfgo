@@ -24,8 +24,7 @@ func (t tools) scan(name string, args []string) error {
 	if explicit {
 		switch args[0] {
 		case "help", "--help", "-h":
-			fmt.Fprintln(t.out, scanUsage)
-			return nil
+			return t.println(scanUsage)
 		}
 		target, err = filepath.Abs(args[0])
 		if err != nil {
@@ -44,7 +43,9 @@ func (t tools) scan(name string, args []string) error {
 		}
 	}
 	if name == "tfsec" {
-		fmt.Fprintf(t.out, "Running tfsec on %s...\n", target)
+		if _, err := fmt.Fprintf(t.out, "Running tfsec on %s...\n", target); err != nil {
+			return err
+		}
 		err = t.call("docker", "run", "--rm", "-v", target+":/src", "tfsec/tfsec", "/src", "--soft-fail")
 	} else {
 		err = t.checkov(root, target, explicit)
@@ -52,8 +53,7 @@ func (t tools) scan(name string, args []string) error {
 	if err != nil {
 		return fmt.Errorf("scan failed: %w", err)
 	}
-	fmt.Fprintln(t.out, "Scan completed successfully!")
-	return nil
+	return t.println("Scan completed successfully!")
 }
 
 func (t tools) checkov(root, target string, explicit bool) error {
@@ -86,7 +86,7 @@ func (t tools) checkov(root, target string, explicit bool) error {
 	}
 	argv = append(argv, "--directory")
 	// A separate process per layer prevents results leaking between scans.
-	var last error
+	var failed error
 	for _, dir := range dirs {
 		label := strings.TrimPrefix(dir, "/tf/")
 		switch dir {
@@ -95,10 +95,13 @@ func (t tools) checkov(root, target string, explicit bool) error {
 		case "/scan":
 			label = target
 		}
-		fmt.Fprintf(t.out, "Running Checkov on %s/...\n", label)
+		if _, err := fmt.Fprintf(t.out, "Running Checkov on %s/...\n", label); err != nil {
+			return errors.Join(failed, err)
+		}
 		if err := t.call("docker", append(argv, dir)...); err != nil {
-			last = err
+			// ExitCode uses the first matching ExitError. Preserve the last failed layer’s status.
+			failed = errors.Join(fmt.Errorf("%s: %w", label, err), failed)
 		}
 	}
-	return last
+	return failed
 }

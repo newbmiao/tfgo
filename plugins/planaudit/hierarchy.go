@@ -1,6 +1,7 @@
 package planaudit
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -26,25 +27,7 @@ func hierarchy(cards []card, graph, instances *resourcegraph.Graph) []*group {
 		}
 		buckets[node.Root] = append(buckets[node.Root], i)
 	}
-	// Retain the original view when block dependencies cannot be resolved
-	// to instances. Never present a block reference as an instance link.
-	var covered func([]*group) bool
-	covered = func(list []*group) bool {
-		for _, g := range list {
-			if !covered(g.Children) {
-				return false
-			}
-			for _, c := range g.Cards {
-				for _, dep := range g.Deps {
-					if !slices.ContainsFunc(nodes[c.Index].Inputs, func(j int) bool { return resourcegraph.Block(cards[j].Address) == dep.Block }) {
-						return false
-					}
-				}
-			}
-		}
-		return true
-	}
-	if len(buckets) == len(cards) || !covered(groups) {
+	if len(buckets) == len(cards) || !covered(groups, cards, nodes) {
 		return groups
 	}
 	var filter func([]*group) []*group
@@ -63,46 +46,63 @@ func hierarchy(cards []card, graph, instances *resourcegraph.Graph) []*group {
 	}
 	rest := filter(groups)
 	var result []*group
-	for i, c := range cards {
+	for i := range cards {
 		if len(buckets[i]) < 2 {
 			continue
 		}
 		members := buckets[i]
 
 		nextKey++
-		title := c.Name
-		if title == "" {
-			title = c.address()
-		}
-		g := &group{Key: nextKey, Title: title}
-		prefix := c.Kind
-		for _, n := range members {
-			for prefix != "" && !strings.HasPrefix(cards[n].Kind, prefix) {
-				prefix = prefix[:len(prefix)-1]
-			}
-		}
-		prefix = prefix[:strings.LastIndex(prefix, "_")+1]
-		var visit func(int)
-		visit = func(n int) {
-			row := cards[n]
-			row.Local = row.Address
-			row.Role = strings.ReplaceAll(strings.TrimPrefix(row.Kind, prefix), "_", " ")
-			if row.Role == "" {
-				row.Role = row.Kind
-			}
-			row.Depth = min(nodes[n].Depth, 6)
-			for _, j := range nodes[n].Inputs {
-				row.Links = append(row.Links, link{Index: j, Address: cards[j].address()})
-			}
-			g.Cards = append(g.Cards, row)
-			for _, child := range nodes[n].Children {
-				visit(child)
-			}
-		}
-		visit(i)
-		result = append(result, g)
+		result = append(result, instanceGroup(nextKey, i, members, cards, nodes))
 	}
 	return append(result, rest...)
+}
+
+// Retain the original view when block dependencies cannot be resolved
+// to instances. Never present a block reference as an instance link.
+func covered(list []*group, cards []card, nodes []resourcegraph.Node) bool {
+	for _, g := range list {
+		if !covered(g.Children, cards, nodes) {
+			return false
+		}
+		for _, c := range g.Cards {
+			for _, dep := range g.Deps {
+				if !slices.ContainsFunc(nodes[c.Index].Inputs, func(j int) bool { return resourcegraph.Block(cards[j].Address) == dep.Block }) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func instanceGroup(key, i int, members []int, cards []card, nodes []resourcegraph.Node) *group {
+	c := cards[i]
+	g := &group{Key: key, Title: cmp.Or(c.Name, c.address())}
+	prefix := c.Kind
+	for _, n := range members {
+		for prefix != "" && !strings.HasPrefix(cards[n].Kind, prefix) {
+			prefix = prefix[:len(prefix)-1]
+		}
+	}
+	prefix = prefix[:strings.LastIndex(prefix, "_")+1]
+	var visit func(int)
+	visit = func(n int) {
+		row := cards[n]
+		row.Local = row.Address
+		role := strings.ReplaceAll(strings.TrimPrefix(row.Kind, prefix), "_", " ")
+		row.Role = cmp.Or(role, row.Kind)
+		row.Depth = min(nodes[n].Depth, 6)
+		for _, j := range nodes[n].Inputs {
+			row.Links = append(row.Links, link{Index: j, Address: cards[j].address()})
+		}
+		g.Cards = append(g.Cards, row)
+		for _, child := range nodes[n].Children {
+			visit(child)
+		}
+	}
+	visit(i)
+	return g
 }
 
 type link struct {
@@ -111,8 +111,5 @@ type link struct {
 }
 
 func (c card) address() string {
-	if c.InstanceAddress != "" {
-		return c.InstanceAddress
-	}
-	return c.Address
+	return cmp.Or(c.InstanceAddress, c.Address)
 }

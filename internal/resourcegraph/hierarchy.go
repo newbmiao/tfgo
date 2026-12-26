@@ -9,59 +9,54 @@ type Node struct {
 
 // Hierarchy preserves all inputs and nests each node under its unique deepest input.
 func (g *Graph) Hierarchy(addresses []string) []Node {
-	byAddress := map[string]int{}
+	byAddress := make(map[string]int, len(addresses))
 	for i, c := range addresses {
 		byAddress[c] = i
 	}
 	nodes := make([]Node, len(addresses))
-	parents := make([][]int, len(addresses))
+	const unvisited = -2
 	for i, c := range addresses {
+		nodes[i].Root = unvisited
 		for _, ref := range g.dependencies(c, &nodes[i]) {
 			if j, ok := byAddress[ref]; ok {
-				parents[i] = append(parents[i], j)
+				nodes[i].Inputs = append(nodes[i].Inputs, j)
 			}
 		}
 	}
 	// A dependency tree is safe only if all immediate inputs lead to one root.
-	roots := map[int]int{}
-	depth := make([]int, len(addresses))
-	children := make([][]int, len(addresses))
 	var root func(int) int
 	root = func(i int) int {
-		if r, ok := roots[i]; ok {
-			return r
+		n := &nodes[i]
+		if n.Root != unvisited {
+			return n.Root
 		}
-		roots[i] = -1
-		r := i
-		for _, j := range parents[i] {
+		// A back edge encounters -1 and marks the entire cycle ambiguous.
+		n.Root = -1
+		ancestor, parent := i, -1
+		for _, j := range n.Inputs {
 			next := root(j)
-			if next < 0 || (r != i && r != next) {
+			if next < 0 || (ancestor != i && ancestor != next) {
 				return -1
 			}
-			r = next
-			depth[i] = max(depth[i], depth[j]+1)
-		}
-		parent := -1
-		for _, j := range parents[i] {
-			if depth[j]+1 == depth[i] {
-				if parent >= 0 {
-					return -1
-				}
-				parent = j
+			ancestor = next
+			depth := nodes[j].Depth + 1
+			if depth > n.Depth {
+				parent, n.Depth = j, depth
+			} else if depth == n.Depth {
+				parent = -1
 			}
 		}
-		if parent >= 0 {
-			children[parent] = append(children[parent], i)
+		if len(n.Inputs) > 0 {
+			if parent < 0 {
+				return -1
+			}
+			nodes[parent].Children = append(nodes[parent].Children, i)
 		}
-		roots[i] = r
-		return r
-	}
-	for i := range addresses {
-		root(i)
+		n.Root = ancestor
+		return ancestor
 	}
 	for i := range nodes {
-		nodes[i].Root, nodes[i].Depth = roots[i], depth[i]
-		nodes[i].Inputs, nodes[i].Children = parents[i], children[i]
+		root(i)
 	}
 	return nodes
 }

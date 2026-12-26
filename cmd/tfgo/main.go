@@ -3,22 +3,26 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
+	"regexp"
+	"runtime"
+	"runtime/debug"
+	"slices"
+	"strconv"
+	"strings"
+
 	"github.com/newbmiao/tfgo/internal/core"
 	"github.com/newbmiao/tfgo/plugins/ops"
 	"github.com/newbmiao/tfgo/plugins/runlog"
 	"github.com/newbmiao/tfgo/plugins/tools"
 	"github.com/newbmiao/tfgo/plugins/workspace"
-	"io"
-	"maps"
-	"os"
-	"os/exec"
-	"runtime"
-	"slices"
-	"strconv"
-	"strings"
 )
 
 const usage = `tfgo · Terraform workspaces
+  tfgo version
   tfgo use DIR | use --unset
   tfgo [--root DIR] root
   tfgo ops [list|search QUERY|logs|GROUP COMMAND ...]
@@ -32,7 +36,7 @@ const usage = `tfgo · Terraform workspaces
   tfgo [b|i] [workspace] [shortcut]
     No shortcut opens the configured plan or apply menu.
     -p plan   -a apply   -v validate   -o [name] output   -oj [name] JSON output
-    -oj without a name includes all outputs, including sensitive values in plain text.
+    -o and -oj open an output picker without a name. Selected sensitive values are shown in plain text.
     -t target with configured action   -pt plan target   -at apply target
     -p -t and -a -t are equivalent to -pt and -at.
   tfgo review [file.tfplan [--workspace PATH] | -o FILE]
@@ -99,7 +103,7 @@ func (v *view) parse(args []string) (string, error) {
 }
 
 func reserved(name string) bool {
-	return slices.Contains(tools.Names, name) || slices.Contains(strings.Fields("use root ops config-check help config conf log logs dashboard review menu b base i infra init plan apply destroy state output validate fmt"), name)
+	return slices.Contains(tools.Names, name) || slices.Contains(strings.Fields("version use root ops config-check help config conf log logs dashboard review menu b base i infra init plan apply destroy state output validate fmt"), name)
 }
 
 // Only explicitly configured commands can invoke a local native plugin.
@@ -116,15 +120,11 @@ func registry(a *core.App, command string) (map[string]view, error) {
 		if name != command && command != "config-check" {
 			continue
 		}
-		spec, err := core.ViewSchema()
-		if err != nil {
-			return nil, err
-		}
 		v := view{Days: 1}
-		if err := a.LoadYAML("tf/customize/go/"+name+"/view.yaml", spec, &v); err != nil {
+		if err := a.LoadYAML("tf/customize/go/"+name+"/view.yaml", core.ViewSchema, &v); err != nil {
 			return nil, fmt.Errorf("extension %s: %w", name, err)
 		}
-		if v.APIVersion != 1 || v.Days < 1 || v.Days > a.RunLog.RetentionDays {
+		if v.APIVersion != 1 || !a.ValidDays(v.Days) {
 			return nil, fmt.Errorf("extension %s: invalid apiVersion or days", name)
 		}
 		views[name] = v
@@ -134,84 +134,111 @@ func registry(a *core.App, command string) (map[string]view, error) {
 			return nil, fmt.Errorf("reserved or duplicate command %q", name)
 		}
 	}
+	if command == "config-check" {
+		return views, ops.Validate(a)
+	}
 	return views, nil
 }
 
-func printUsage(out io.Writer) {
-	fmt.Fprintln(out, usage)
-	fmt.Fprintln(out, "Tools:", strings.Join(tools.Names, ", "))
+func printUsage(out io.Writer, a *core.App) error {
+	lines := []string{usage, "Tools: " + strings.Join(tools.Names, ", ")}
+	if a != nil && len(a.Commands) > 0 {
+		lines = append(lines, "Project: "+strings.Join(slices.Sorted(maps.Keys(a.Commands)), ", "))
+	}
+	if a != nil && len(a.Extensions) > 0 {
+		lines = append(lines, "Project views: "+strings.Join(a.Extensions, ", "))
+	}
+	_, err := fmt.Fprintln(out, strings.Join(lines, "\n"))
+	return err
 }
 
-func use(args []string, out io.Writer) error {
-	if len(args) != 1 {
-		return errors.New("usage: tfgo use DIR | tfgo use --unset")
+// Go supplies the next patch in pseudo-versions after a stable tag.
+func displayVersion(version string) string {
+	base, dirty := strings.CutSuffix(version, "+dirty")
+	pseudo := regexp.MustCompile(`^(v[0-9]+\.[0-9]+\.[0-9]+)-(?:0\.)?[0-9]{14}-([a-f0-9]{7})[a-f0-9]{5}$`)
+	m := pseudo.FindStringSubmatch(base)
+	if m == nil {
+		return version
 	}
-	if args[0] == "--unset" {
-		if err := core.SetDefaultRoot(""); err != nil {
-			return err
+	next := m[1]
+	if next == "v0.0.0" {
+		next = "v0.0.1"
+	}
+	v := next + "-dev+" + m[2]
+	if dirty {
+		v += ".dirty"
+	}
+	return v
+}
+
+func run(args []string, in io.Reader, out io.Writer) error {
+	if len(args) > 0 && (args[0] == "version" || args[0] == "--version") {
+		if len(args) != 1 {
+			return errors.New("usage: tfgo version")
 		}
-		fmt.Fprintln(out, "Default project cleared")
-		return nil
-	}
-	root, err := core.ProjectPath(args[0])
-	if err != nil {
+		version := "(devel)"
+		if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+			version = displayVersion(info.Main.Version)
+		}
+		_, err := fmt.Fprintln(out, "tfgo", version)
 		return err
 	}
-	if err := core.CheckProject(root); err != nil {
+	var root string
+	var err error
+	use := len(args) > 0 && args[0] == "use"
+	switch {
+	case use:
+		if len(args) != 2 {
+			return errors.New("usage: tfgo use DIR | tfgo use --unset")
+		}
+		if args[1] == "--unset" {
+			if err := core.SetDefaultRoot(""); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(out, "Default project cleared")
+			return err
+		}
+		root, err = core.ProjectPath(args[1])
+		if err == nil {
+			err = core.CheckProject(root)
+		}
+	case len(args) > 0 && args[0] == "--root":
+		if len(args) < 2 {
+			return errors.New("missing checkout directory")
+		}
+		root, err = core.ProjectPath(args[1])
+		args = args[2:]
+		if err == nil && len(args) > 0 && args[0] == "use" {
+			return errors.New("use does not accept --root")
+		}
+	default:
+		root, err = core.FindRoot()
+		if errors.Is(err, core.ErrNoProject) && len(args) == 1 && slices.Contains([]string{"help", "-h", "--help"}, args[0]) {
+			return printUsage(out, nil)
+		}
+	}
+	if err != nil {
 		return err
 	}
 	a, err := core.Open(root)
 	if err != nil {
 		return err
 	}
-	defer a.Close()
-	if _, err := registry(a, "config-check"); err != nil {
-		return err
+	defer a.Close() //nolint:errcheck // Release the checkout directory handle.
+	if !use {
+		return dispatch(a, args, in, out)
 	}
-	if err := ops.Validate(a); err != nil {
+	if _, err := registry(a, "config-check"); err != nil {
 		return err
 	}
 	if err := core.SetDefaultRoot(root); err != nil {
 		return err
 	}
-	fmt.Fprintln(out, root)
-	return nil
+	_, err = fmt.Fprintln(out, root)
+	return err
 }
 
-func run(args []string, in io.Reader, out io.Writer) error {
-	if len(args) > 0 && args[0] == "use" {
-		return use(args[1:], out)
-	}
-	root := ""
-	if len(args) > 0 && args[0] == "--root" {
-		if len(args) < 2 {
-			return errors.New("missing checkout directory")
-		}
-		var err error
-		root, err = core.ProjectPath(args[1])
-		if err != nil {
-			return err
-		}
-		args = args[2:]
-		if len(args) > 0 && args[0] == "use" {
-			return errors.New("use does not accept --root")
-		}
-	} else {
-		var err error
-		root, err = core.FindRoot()
-		if errors.Is(err, core.ErrNoProject) && len(args) == 1 && slices.Contains([]string{"help", "-h", "--help"}, args[0]) {
-			printUsage(out)
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-	}
-	a, err := core.Open(root)
-	if err != nil {
-		return err
-	}
-	defer a.Close()
+func dispatch(a *core.App, args []string, in io.Reader, out io.Writer) error {
 	name := "menu"
 	if len(args) > 0 {
 		name, args = args[0], args[1:]
@@ -226,28 +253,18 @@ func run(args []string, in io.Reader, out io.Writer) error {
 		if len(args) != 0 {
 			return errors.New("usage: tfgo root")
 		}
-		fmt.Fprintln(out, a.Name())
-		return nil
+		_, err = fmt.Fprintln(out, a.Name())
+		return err
 	case "ops":
 		return ops.Run(a, args, in, out)
 	case "config-check":
-		if err := ops.Validate(a); err != nil {
-			return err
-		}
 		if len(args) > 0 {
 			return errors.New("expected config-check")
 		}
-		fmt.Fprintln(out, "configuration OK")
-		return nil
+		_, err = fmt.Fprintln(out, "configuration OK")
+		return err
 	case "help", "-h", "--help":
-		printUsage(out)
-		if len(a.Commands) > 0 {
-			fmt.Fprintln(out, "Project:", strings.Join(slices.Sorted(maps.Keys(a.Commands)), ", "))
-		}
-		if len(a.Extensions) > 0 {
-			fmt.Fprintln(out, "Project views:", strings.Join(a.Extensions, ", "))
-		}
-		return nil
+		return printUsage(out, a)
 	case "conf", "config":
 		return workspace.Config(a, args, out)
 	case "review":
@@ -275,6 +292,10 @@ func run(args []string, in io.Reader, out io.Writer) error {
 		a.AfterApply = func() { refreshSnapshots(a) }
 		return workspace.Run(a, append([]string{name}, args...), in, out, os.Stderr)
 	}
+	return v.show(a, name, args, reviewIndex, out)
+}
+
+func (v view) show(a *core.App, name string, args []string, reviewIndex bool, out io.Writer) error {
 	query, err := v.parse(args)
 	if err != nil {
 		return err
@@ -290,13 +311,16 @@ func run(args []string, in io.Reader, out io.Writer) error {
 		return err
 	}
 	if len(rows) == 0 {
-		fmt.Fprintln(out, "No matching tf runs.")
+		_, err = fmt.Fprintln(out, "No matching tf runs.")
+		return err
+	}
+	format := runlog.Row.Text
+	if v.Verbose {
+		format = runlog.Row.Verbose
 	}
 	for _, row := range rows {
-		if v.Verbose {
-			fmt.Fprintln(out, row.Verbose())
-		} else {
-			fmt.Fprintln(out, row.Text())
+		if _, err := fmt.Fprintln(out, format(row)); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -315,9 +339,10 @@ func openDashboard(path string) error {
 
 func main() {
 	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {
-		if workspace.ExitCode(err) != 2 {
+		code := workspace.ExitCode(err)
+		if code != 2 {
 			fmt.Fprintln(os.Stderr, "tfgo:", err)
 		}
-		os.Exit(workspace.ExitCode(err))
+		os.Exit(code)
 	}
 }

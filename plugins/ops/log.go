@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"regexp"
@@ -88,38 +87,10 @@ func (r router) record(c command, args []string, start time.Time, err error, men
 	}
 	action := strings.TrimSpace("tfgo ops " + strings.Join(strings.Fields(c.label()), " ") + " " + r.Log.safeArgs(args))
 	const dir = "tmp/executions/ops"
-	for _, p := range []string{"tmp", "tmp/executions", dir} {
-		if e := a.Mkdir(p, 0700); e != nil && !os.IsExist(e) {
-			return
-		}
-		if st, e := a.Lstat(p); e != nil || !st.IsDir() {
-			return
-		}
-	}
-	file := dir + "/" + now.Format(time.DateOnly) + ".log"
-	st, e := a.Lstat(file)
-	first := os.IsNotExist(e)
-	if !first && (e != nil || !st.Mode().IsRegular()) {
-		return
-	}
-	f, e := a.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
-	if e != nil {
-		return
-	}
-	fmt.Fprintf(f, "%s  %s  %.2fs  %s  [%s]\n", now.Format(time.RFC3339), status, now.Sub(start).Seconds(), action, source)
-	f.Close()
-	if !first {
-		return
-	}
-	entries, _ := fs.ReadDir(a.FS(), dir)
-	oldest := now.AddDate(0, 0, 1-retention).Format(time.DateOnly)
-	for _, entry := range entries {
-		day, ok := strings.CutSuffix(entry.Name(), ".log")
-		if _, e := time.Parse(time.DateOnly, day); ok && e == nil && day < oldest && entry.Type().IsRegular() {
-			_ = a.Remove(dir + "/" + entry.Name())
-		}
-	}
+	line := fmt.Appendf(nil, "%s  %s  %.2fs  %s  [%s]\n", now.Format(time.RFC3339), status, now.Sub(start).Seconds(), action, source)
+	_ = a.AppendLog(dir, ".log", now, retention, line)
 }
+
 func logs(a *core.App, args []string, out io.Writer) error {
 	days := 1
 	kind, query := "ops", ""
@@ -138,8 +109,8 @@ func logs(a *core.App, args []string, out io.Writer) error {
 				return fmt.Errorf("days must be 1..%d", retention)
 			}
 		case "--help", "-h":
-			fmt.Fprintln(out, "tfgo ops logs [ops|tf] [QUERY] [-d DAYS]")
-			return nil
+			_, err := fmt.Fprintln(out, "tfgo ops logs [ops|tf] [QUERY] [-d DAYS]")
+			return err
 		default:
 			pos = append(pos, token)
 		}
@@ -156,27 +127,32 @@ func logs(a *core.App, args []string, out io.Writer) error {
 	found := false
 	for i := days - 1; i >= 0; i-- {
 		path := "tmp/executions/" + kind + "/" + a.Now.In(a.Zone).AddDate(0, 0, -i).Format(time.DateOnly) + ".log"
-		f, e := a.Regular(path)
-		if os.IsNotExist(e) {
+		f, err := a.Regular(path)
+		if os.IsNotExist(err) {
 			continue
 		}
-		if e != nil {
-			return e
+		if err != nil {
+			return err
 		}
-		s := bufio.NewScanner(f)
-		for s.Scan() {
-			if strings.Contains(strings.ToLower(s.Text()), query) {
-				fmt.Fprintln(out, s.Text())
-				found = true
+		scanner := bufio.NewScanner(f)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if !strings.Contains(strings.ToLower(line), query) {
+				continue
 			}
+			if _, err = fmt.Fprintln(out, line); err != nil {
+				break
+			}
+			found = true
 		}
-		f.Close()
-		if s.Err() != nil {
-			return s.Err()
+		core.CloseReader(f)
+		if err := errors.Join(err, scanner.Err()); err != nil {
+			return err
 		}
 	}
 	if !found {
-		fmt.Fprintf(out, "No matching %s runs in the selected dates.\n", kind)
+		_, err := fmt.Fprintf(out, "No matching %s runs in the selected dates.\n", kind)
+		return err
 	}
 	return nil
 }

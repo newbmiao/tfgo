@@ -19,8 +19,7 @@ func (t tools) install(args []string) error {
 	}
 	switch mode {
 	case "--help", "-h", "help":
-		fmt.Fprintln(t.out, "tfgo install [all|conftest|hooks]")
-		return nil
+		return t.println("tfgo install [all|conftest|hooks]")
 	case "hooks":
 		if err := t.call("pre-commit", "install", "--hook-type", "pre-commit", "--hook-type", "pre-push", "--hook-type", "commit-msg"); err != nil {
 			return err
@@ -33,7 +32,7 @@ func (t tools) install(args []string) error {
 	names := []string{"conftest"}
 	if mode == "all" {
 		names = append(names, "jq", "rg", "pre-commit", "terraform-docs", "tfenv", "tflint")
-		if t.Workspace.Profile == "project" {
+		if t.ProjectProfile() {
 			names = append(names, "fzf", "checkov", "go")
 		}
 	}
@@ -78,11 +77,13 @@ func (t tools) install(args []string) error {
 		c.Dir = t.dir
 		if b, err := c.Output(); err == nil && len(b) > 0 {
 			line, _, _ := strings.Cut(string(b), "\n")
-			fmt.Fprintln(t.out, line)
+			if err := t.println(line); err != nil {
+				return err
+			}
 		}
 	}
 	if mode == "all" {
-		fmt.Fprintln(t.out, "Hooks: tf install hooks")
+		return t.println("Hooks: tf install hooks")
 	}
 	return nil
 }
@@ -110,7 +111,7 @@ func (t tools) setup() error {
 		return err
 	}
 	policies := filepath.Join(filepath.Dir(cfg), ".tflint.d", "policies")
-	if st, err := os.Stat(policies); t.Workspace.Profile == "project" && err == nil && st.IsDir() {
+	if st, err := os.Stat(policies); t.ProjectProfile() && err == nil && st.IsDir() {
 		if err := linkPolicies(policies); err != nil {
 			return err
 		}
@@ -143,7 +144,7 @@ func linkPolicies(target string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	defer os.RemoveAll(tmp) //nolint:errcheck // Temporary symlink staging directory.
 	next := filepath.Join(tmp, "policies")
 	if err := os.Symlink(target, next); err != nil {
 		return err

@@ -45,11 +45,12 @@ repos:
         entry: bash -ec 'go mod tidy -diff && go -C parity/browser mod tidy -diff'
         files: '\.(go|mod|sum)$'
         pass_filenames: false
-      - id: go-vet
-        name: Vet Go code
-        language: system
-        entry: bash -ec 'go vet ./... && go -C parity/browser vet ./...'
-        files: '\.(go|mod|sum)$'
+      - id: golangci-lint
+        name: Lint both Go modules
+        language: golang
+        additional_dependencies: [github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0]
+        entry: bash -ec 'golangci-lint run ./... && cd parity/browser && golangci-lint run -c ../../.golangci.yml ./...'
+        files: '\.(go|mod|sum)$|^\.(golangci\.yml|pre-commit-config\.yaml)$'
         pass_filenames: false
       - id: go-test
         name: Run Go tests

@@ -3,40 +3,40 @@ package runlog
 import (
 	"encoding/json"
 	"errors"
-	"github.com/newbmiao/tfgo/internal/core"
-	"github.com/newbmiao/tfgo/plugins/applyaudit"
-	"github.com/newbmiao/tfgo/plugins/planaudit"
-	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/newbmiao/tfgo/internal/audit"
+	"github.com/newbmiao/tfgo/internal/core"
 )
 
 const Folder = core.RuntimeDir + "/runs/"
 
 type Event struct {
-	Execution  applyaudit.Results `json:"execution,omitempty"`
-	Version    int                `json:"version"`
-	RunID      string             `json:"runId"`
-	Timestamp  time.Time          `json:"timestamp"`
-	Layer      string             `json:"layer"`
-	Stack      string             `json:"stack"`
-	Env        string             `json:"environment,omitempty"`
-	Command    string             `json:"command"`
-	Args       []string           `json:"args,omitempty"`
-	Outcome    string             `json:"outcome"`
-	Timing     string             `json:"timing,omitempty"` // v1 only
-	ExitCode   int                `json:"exitCode"`
-	DurationMS Durations          `json:"durationMs"`
-	Changes    *planaudit.Changes `json:"changes,omitempty"`
-	Source     string             `json:"source"`
-	PlanID     string             `json:"planId,omitempty"`
-	ReviewID   string             `json:"reviewId,omitempty"` // HTML-only runs, without a saved JSON plan.
+	Execution  audit.Results  `json:"execution,omitempty"`
+	Version    int            `json:"version"`
+	RunID      string         `json:"runId"`
+	Timestamp  time.Time      `json:"timestamp"`
+	Layer      string         `json:"layer"`
+	Stack      string         `json:"stack"`
+	Env        string         `json:"environment,omitempty"`
+	Command    string         `json:"command"`
+	Args       []string       `json:"args,omitempty"`
+	Outcome    string         `json:"outcome"`
+	Timing     string         `json:"timing,omitempty"` // v1 only
+	ExitCode   int            `json:"exitCode"`
+	DurationMS Durations      `json:"durationMs"`
+	Changes    *audit.Changes `json:"changes,omitempty"`
+	Source     string         `json:"source"`
+	PlanID     string         `json:"planId,omitempty"`
+	ReviewID   string         `json:"reviewId,omitempty"` // HTML-only runs, without a saved JSON plan.
 }
 type Row struct {
 	Event
-	legacyCounts planaudit.Counts
+	legacyCounts audit.Counts
 	Review       string
 }
 
@@ -70,6 +70,7 @@ var (
 	timing      = regexp.MustCompile(`^total=(n/a|[0-9.]+m?s)( tf=(n/a|[0-9.]+m?s))?( \(([a-z]+=[0-9.]+m?s ?)+\))?$`)
 	source      = regexp.MustCompile(`^(agent|terminal|non-tty|tfgo)(, menu)?$`)
 	safeFlag    = regexp.MustCompile(`^(-((refresh|lock|input)=(true|false)|refresh-only|detailed-exitcode|destroy|json|check|recursive|diff|reconfigure|upgrade|no-color|compact-warnings|auto-approve|raw|verbose|parallelism=[0-9]+|lock-timeout=[0-9]+[smh]?)|--save-plan)(\(x[0-9]+\))?$`)
+	outputName  = regexp.MustCompile(`^[\p{L}\p{Nl}_][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}-]*$`)
 	privateFlag = regexp.MustCompile(`^-(var|var-file|backend-config|out|state|state-out|backup|id)$`)
 )
 
@@ -77,35 +78,8 @@ func (e *Event) sanitize() error {
 	if !label.MatchString(e.RunID) || e.Timestamp.IsZero() || !cmd.MatchString(e.Command) || !outcome.MatchString(e.Outcome) {
 		return errors.New("invalid run metadata")
 	}
-	switch e.Version {
-	case 1:
-		if !timing.MatchString(e.Timing) || !source.MatchString(e.Source) {
-			return errors.New("invalid legacy timing or source")
-		}
-		if e.Layer == "b" {
-			e.Layer = "base"
-		} else if e.Layer == "i" {
-			e.Layer = "infra"
-		}
-		e.Changes = nil
-	case 2, 3:
-		d := e.DurationMS
-		if e.Source != "cli" && e.Source != "menu" && e.Source != "agent" {
-			return errors.New("invalid source")
-		}
-		if d.Terraform < 0 || d.Total < d.Terraform || e.ExitCode < 0 || e.Timing != "" {
-			return errors.New("invalid run metrics")
-		}
-		for _, ms := range []*int64{d.Init, d.Plan, d.Show, d.Apply} {
-			if ms != nil && (*ms < 0 || *ms > d.Terraform) {
-				return errors.New("invalid phase duration")
-			}
-		}
-		if e.Changes != nil {
-			e.Changes.Redact()
-		}
-	default:
-		return errors.New("unsupported log version")
+	if err := e.sanitizeVersion(); err != nil {
+		return err
 	}
 	switch e.Layer {
 	case "base":
@@ -133,15 +107,53 @@ func (e *Event) sanitize() error {
 	return e.Execution.Sanitize()
 }
 
+func (e *Event) sanitizeVersion() error {
+	switch e.Version {
+	case 1:
+		if !timing.MatchString(e.Timing) || !source.MatchString(e.Source) {
+			return errors.New("invalid legacy timing or source")
+		}
+		switch e.Layer {
+		case "b":
+			e.Layer = "base"
+		case "i":
+			e.Layer = "infra"
+		}
+		e.Changes = nil
+	case 2, 3:
+		d := e.DurationMS
+		if e.Source != "cli" && e.Source != "menu" && e.Source != "agent" {
+			return errors.New("invalid source")
+		}
+		if d.Terraform < 0 || d.Total < d.Terraform || e.ExitCode < 0 || e.Timing != "" {
+			return errors.New("invalid run metrics")
+		}
+		for _, ms := range []*int64{d.Init, d.Plan, d.Show, d.Apply} {
+			if ms != nil && (*ms < 0 || *ms > d.Terraform) {
+				return errors.New("invalid phase duration")
+			}
+		}
+		if e.Changes != nil {
+			e.Changes.Redact()
+		}
+	default:
+		return errors.New("unsupported log version")
+	}
+	return nil
+}
+
 // Preview shares the log allowlist and never modifies the process arguments.
 func Preview(root, command string, args []string) string {
-	e := Event{Command: command, Args: append([]string(nil), args...)}
+	e := Event{Command: command, Args: slices.Clone(args)}
 	e.redactArgs()
-	// Only expose checkout-local file paths in the terminal. Persisted logs stay masked.
+	// Only expose output names and checkout-local paths in the terminal.
 	for i, arg := range args {
 		key, path, eq := strings.Cut(arg, "=")
 		prefix := ""
 		switch {
+		case command == "output" && i == len(args)-1 && outputName.MatchString(arg):
+			e.Args[i] = arg
+			continue
 		case eq && (key == "-out" || key == "-backend-config"):
 			prefix = key + "="
 		case !eq && i == len(args)-1 && (command == "show" || command == "apply") && strings.HasSuffix(arg, ".tfplan"):
@@ -180,13 +192,15 @@ func (e *Event) redactArgs() {
 }
 
 func Append(a *core.App, e Event) error {
-	if !a.RunLog.Enabled {
+	if !a.RunLog.Enabled || slices.ContainsFunc(e.Args, func(v string) bool { return v == "-h" || v == "-help" || v == "--help" }) {
 		return nil
 	}
 	switch e.Command {
 	case "help", "validate", "lint":
 		return nil
 	}
+	// Redaction edits arguments in place. The caller may reuse them for the next unit.
+	e.Args = slices.Clone(e.Args)
 	e.Version = 3
 	e.Timestamp = a.Now
 	if !a.PlanAudit.SaveJSON {
@@ -195,42 +209,9 @@ func Append(a *core.App, e Event) error {
 	if err := e.sanitize(); err != nil {
 		return err
 	}
-	if err := a.Prepare("runs"); err != nil {
-		return err
-	}
-	path := Folder + a.Now.Format(time.DateOnly) + ".jsonl"
-	if st, err := a.Lstat(path); err == nil && !st.Mode().IsRegular() {
-		return errors.New("unsafe log path")
-	}
-	f, err := a.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	data, err := json.Marshal(e)
 	if err != nil {
 		return err
 	}
-	err = json.NewEncoder(f).Encode(e)
-	closed := f.Close()
-	if err != nil {
-		return err
-	}
-	if closed != nil {
-		return closed
-	}
-	dir, err := a.Root.Open(Folder)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	entries, err := dir.ReadDir(-1)
-	if err != nil {
-		return err
-	}
-	oldest := a.Now.AddDate(0, 0, 1-a.RunLog.RetentionDays).Format(time.DateOnly)
-	for _, item := range entries {
-		name := item.Name()
-		if _, err := time.Parse("2006-01-02.jsonl", name); err == nil && name < oldest && item.Type().IsRegular() {
-			if err = a.Remove(Folder + name); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-		}
-	}
-	return nil
+	return a.AppendLog(Folder, ".jsonl", a.Now, a.RunLog.RetentionDays, append(data, '\n'))
 }

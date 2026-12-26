@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"github.com/newbmiao/tfgo/internal/core"
-	"github.com/newbmiao/tfgo/plugins/planaudit"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/newbmiao/tfgo/internal/core"
+	"github.com/newbmiao/tfgo/plugins/planaudit"
 )
 
 var namedPlan = regexp.MustCompile(`^(base|infra)-(.+)-[0-9]{8}-[0-9]{6}\.tfplan$`)
@@ -30,50 +31,16 @@ func Review(a *core.App, args []string, in io.Reader, out io.Writer) error {
 		if !exists(plan) {
 			return errors.New("saved plan not found")
 		}
-		workspace := ""
-		if len(args) == 3 && args[1] == "--workspace" {
-			workspace = args[2]
-		} else if len(args) != 1 {
-			return errors.New("expected --workspace base/STACK or infra/STACK/ENV")
-		}
-		if workspace == "" {
-			name := filepath.Base(plan)
-			if m := nativePlan.FindStringSubmatch(name); m != nil {
-				workspace = strings.TrimSuffix(strings.Join(m[1:], "/"), "/")
-			} else if m := namedPlan.FindStringSubmatch(name); m != nil {
-				workspace = m[1] + "/" + m[2]
-				if m[1] == "infra" {
-					if i := strings.LastIndex(workspace, "-"); i > 0 {
-						workspace = workspace[:i] + "/" + workspace[i+1:]
-					}
-				}
-			} else {
-				cwd, _ := os.Getwd()
-				rel, _ := filepath.Rel(a.Name(), cwd)
-				parts := strings.Split(filepath.ToSlash(rel), "/")
-				if len(parts) > 1 && parts[0] == "base" {
-					workspace = "base/" + parts[1]
-				}
-				if len(parts) >= 4 && parts[0] == "infra" && parts[2] == "config" {
-					workspace = "infra/" + parts[1] + "/" + parts[3]
-				}
-			}
-		}
-		p := strings.Split(workspace, "/")
-		if !(len(p) == 2 && p[0] == "base" || len(p) == 3 && p[0] == "infra") {
-			return errors.New("specify --workspace base/STACK or infra/STACK/ENV")
-		}
-		for _, part := range p {
-			if !slug.MatchString(part) || part == "all" {
-				return errors.New("invalid workspace")
-			}
+		workspace, err := reviewWorkspace(a.Name(), plan, args[1:])
+		if err != nil {
+			return err
 		}
 		var buf bytes.Buffer
-		if err = Run(a, append(p, "show", "-json", plan), in, &buf, os.Stderr); err != nil {
+		if err = Run(a, append(workspace, "show", "-json", plan), in, &buf, os.Stderr); err != nil {
 			return err
 		}
 		in = &buf
-		title = workspace
+		title = strings.Join(workspace, "/")
 		path = strings.TrimSuffix(plan, ".tfplan") + ".review.html"
 	default:
 		return errors.New("review [-o report.html | file.tfplan [--workspace PATH]]")
@@ -91,6 +58,53 @@ func Review(a *core.App, args []string, in io.Reader, out io.Writer) error {
 	if err := plan.Save(path, planaudit.ID(), title); err != nil {
 		return err
 	}
-	fmt.Fprintln(out, path)
-	return nil
+	_, err = fmt.Fprintln(out, path)
+	return err
+}
+
+func reviewWorkspace(root, plan string, args []string) ([]string, error) {
+	var workspace string
+	if len(args) == 2 && args[0] == "--workspace" {
+		workspace = args[1]
+	} else if len(args) != 0 {
+		return nil, errors.New("expected --workspace base/STACK or infra/STACK/ENV")
+	}
+	if workspace == "" {
+		workspace = inferWorkspace(root, filepath.Base(plan))
+	}
+	parts := strings.Split(workspace, "/")
+	base := len(parts) == 2 && parts[0] == "base"
+	infra := len(parts) == 3 && parts[0] == "infra"
+	if !base && !infra {
+		return nil, errors.New("specify --workspace base/STACK or infra/STACK/ENV")
+	}
+	for _, part := range parts {
+		if !slug.MatchString(part) || part == "all" {
+			return nil, errors.New("invalid workspace")
+		}
+	}
+	return parts, nil
+}
+
+func inferWorkspace(root, name string) string {
+	if m := nativePlan.FindStringSubmatch(name); m != nil {
+		return strings.TrimSuffix(strings.Join(m[1:], "/"), "/")
+	}
+	if m := namedPlan.FindStringSubmatch(name); m != nil {
+		stack := m[2]
+		if i := strings.LastIndex(stack, "-"); m[1] == "infra" && i >= 0 {
+			stack = stack[:i] + "/" + stack[i+1:]
+		}
+		return m[1] + "/" + stack
+	}
+	cwd, _ := os.Getwd()
+	rel, _ := filepath.Rel(root, cwd)
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) > 1 && parts[0] == "base" {
+		return "base/" + parts[1]
+	}
+	if len(parts) >= 4 && parts[0] == "infra" && parts[2] == "config" {
+		return "infra/" + parts[1] + "/" + parts[3]
+	}
+	return ""
 }

@@ -48,6 +48,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for version, expected in [("latest", tags[-1]), (tags[0], tags[0])]:
         run("go", "install", f"{module}/cmd/tfgo@{version}")
         assert f"mod\t{module}\t{expected}\t" in run("go", "version", "-m", cli)
+        assert run(cli, "version").strip() == f"tfgo {expected}"
         assert "tfgo" in run(cli, "--help")
         assert "configuration OK" in run(cli, "config-check", cwd=project / "tf/customize")
         assert "configuration OK" in run(cli, "--root", project, "config-check")

@@ -29,14 +29,17 @@ func TestBrowser(t *testing.T) {
 	t.Setenv("RUN_LOG", "1")
 	t.Setenv("TF_FEATURE_PLAN_JSON", "1")
 	root := t.TempDir()
-	bin := filepath.Join(root, "tfgo")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "./cmd/tfgo")
-	build.Dir = "../.."
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v %s", err, out)
+	bin := os.Getenv("TFGO_PARITY_BIN")
+	if bin == "" {
+		bin = filepath.Join(root, "tfgo")
+		if runtime.GOOS == "windows" {
+			bin += ".exe"
+		}
+		build := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "./cmd/tfgo")
+		build.Dir = "../.."
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build: %v %s", err, out)
+		}
 	}
 	parent := t.Context()
 	if path := os.Getenv("TFGO_TEST_CHROME"); path != "" {
@@ -96,13 +99,13 @@ func (b browser) serve() string {
 	pipe, err := cmd.StdoutPipe()
 	b.must(err)
 	b.must(cmd.Start())
-	b.Cleanup(func() { cancel(); cmd.Wait() })
+	b.Cleanup(func() { cancel(); _ = cmd.Wait() })
 	line, err := bufio.NewReader(pipe).ReadString('\n')
 	b.must(err)
 	address := strings.TrimSpace(line)
-	real, err := filepath.EvalSymlinks(b.root)
+	root, err := filepath.EvalSymlinks(b.root)
 	b.must(err)
-	id := sha256.Sum256([]byte(real))
+	id := sha256.Sum256([]byte(root))
 	b.write(fmt.Sprintf("tf/tmp/dashboard/.session-%x", id[:8]), address)
 	return address
 }

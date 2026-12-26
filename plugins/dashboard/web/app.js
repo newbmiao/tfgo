@@ -183,13 +183,7 @@ function status(r) {
       : "Recorded in state";
 }
 function stateNote(r) {
-  return (
-    '<span class="minor">' +
-    esc(status(r)) +
-    " · " +
-    esc(r.time) +
-    "</span>"
-  );
+  return `<span class="minor">${esc(status(r))} · ${esc(r.time)}</span>`;
 }
 function evidence(r) {
   const q = query().toLowerCase();
@@ -254,8 +248,7 @@ function networkDetails(r) {
         rules
           .map(
             (x) =>
-              '<div class="rules">' +
-              [
+              `<div class="rules">${[
                 x.info.priority,
                 x.name,
                 x.info.direction,
@@ -263,8 +256,7 @@ function networkDetails(r) {
                 x.info.protocol + " / " + x.info.ports,
               ]
                 .map((v) => "<span>" + esc(v || "—") + "</span>")
-                .join("") +
-              "</div>",
+                .join("")}</div>`,
           )
           .join("")
       : "")
@@ -340,17 +332,7 @@ function nav(hits) {
   const counts = {};
   for (const r of hits) counts[r.path] = (counts[r.path] || 0) + 1;
   function btn(p, text, count) {
-    return (
-      '<button class="' +
-      (path === p ? "on" : "") +
-      '" onclick="pick(\'' +
-      p +
-      "')\">" +
-      text +
-      "<small>" +
-      count +
-      "</small></button>"
-    );
+    return `<button class="${path === p ? "on" : ""}" onclick="pick('${p}')">${text}<small>${count}</small></button>`;
   }
   const closed = new Set(
     [...document.querySelectorAll("nav details:not([open])")].map(
@@ -363,14 +345,7 @@ function nav(hits) {
       .map((g) => {
         const paths = keys(db).filter((p) => p.startsWith(g + "/"));
         return (
-          '<details id="' +
-          g +
-          '" ' +
-          (closed.has(g) && !query() ? "" : "open") +
-          "><summary>" +
-          g +
-          "/</summary>" +
-          paths
+          `<details id="${g}" ${closed.has(g) && !query() ? "" : "open"}><summary>${g}/</summary>${paths
             .map((p) =>
               btn(
                 p,
@@ -378,8 +353,7 @@ function nav(hits) {
                 Object.values(db[p]).some(Boolean) ? counts[p] || 0 : "—",
               ),
             )
-            .join("") +
-          "</details>"
+            .join("")}</details>`
         );
       })
       .join("");
@@ -387,35 +361,12 @@ function nav(hits) {
 function choose(field, label, options, value) {
   const choices = [...new Set(options.filter(Boolean))];
   if (!value && choices.length < 2) return "";
-  return (
-    '<select aria-label="' +
-    label +
-    '" onchange="' +
-    field +
-    '=this.value;render()"><option value="">' +
-    label +
-    "</option>" +
-    choices
-      .sort()
-      .map(
-        (x) =>
-          '<option value="' +
-          esc(x) +
-          '" ' +
-          (value === x ? "selected" : "") +
-          ">" +
-          esc(
-            field == "env"
-              ? x.toUpperCase()
-              : field == "type"
-                ? pretty(x)
-                : x,
-          ) +
-          "</option>",
-      )
-      .join("") +
-    "</select>"
-  );
+  const optionsHTML = choices.sort().map((x) => {
+    const text = field === "env" ? x.toUpperCase() : field === "type" ? pretty(x) : x;
+    return `<option value="${esc(x)}" ${value === x ? "selected" : ""}>${esc(text)}</option>`;
+  }).join("");
+  return `<select aria-label="${label}" onchange="${field}=this.value;render()">` +
+    `<option value="">${label}</option>${optionsHTML}</select>`;
 }
 const { runs, reports } = RUNS_HERE;
 const byReport = new Map(runs.filter(r => r.href).map(r => [r.href, r]));
@@ -526,17 +477,9 @@ function render() {
     .map((n, i) =>
       i === 3 && !showInternal
         ? ""
-        : '<button class="' +
-          (tab == i - 1 ? "on" : "") +
-          '" onclick="tab=' +
-          (i - 1) +
-          ";type=rg='';render()\">" +
-          n +
-          "<span>" +
-          (i
-            ? counts[i - 1]
-            : scoped.length - (includeOutputs ? 0 : counts[3])) +
-          "</span></button>",
+        : `<button class="${tab == i - 1 ? "on" : ""}" onclick="tab=${i - 1};type=rg='';render()">${n}<span>${
+            i ? counts[i - 1] : scoped.length - (includeOutputs ? 0 : counts[3])
+          }</span></button>`,
     )
     .join("");
   const active = visible;
@@ -688,21 +631,9 @@ function fieldView(value) {
     .map(([key, x]) => {
       if (x && typeof x === "object" && !Array.isArray(x))
         return (
-          "<details " +
-          (entries.length <= 3 || query() ? "open" : "") +
-          "><summary>" +
-          highlight(key) +
-          "</summary>" +
-          fieldView(x) +
-          "</details>"
+          `<details ${entries.length <= 3 || query() ? "open" : ""}><summary>${highlight(key)}</summary>${fieldView(x)}</details>`
         );
-      return (
-        '<div class="pair"><span>' +
-        highlight(key) +
-        "</span><div>" +
-        fieldView(x) +
-        "</div></div>"
-      );
+      return `<div class="pair"><span>${highlight(key)}</span><div>${fieldView(x)}</div></div>`;
     })
     .join("");
 }
@@ -713,13 +644,7 @@ function outputDetail(r, value, text) {
     ? ["Fields", "JSON"]
         .map(
           (label, i) =>
-            '<button aria-pressed="' +
-            (jsonView === Boolean(i)) +
-            '" onclick="jsonView=' +
-            Boolean(i) +
-            ';draw()">' +
-            label +
-            "</button>",
+            `<button aria-pressed="${jsonView === Boolean(i)}" onclick="jsonView=${Boolean(i)};draw()">${label}</button>`,
         )
         .join("")
     : "";
@@ -733,74 +658,40 @@ function outputDetail(r, value, text) {
       : "") +
     (structured && !jsonView
       ? '<div class="outval fields">' + fieldView(value) + "</div>"
-      : '<pre class="outval">' +
-        (structured ? colorJson(text) : highlight(text)) +
-        "</pre>")
+      : `<pre class="outval">${structured ? colorJson(text) : highlight(text)}</pre>`)
   );
+}
+function envChip(env) {
+  return `<span class="chip ${env}">${env.toUpperCase()}</span>`;
 }
 function outputRow(r) {
   const v = r.view?.data;
   const isObject = v !== null && typeof v === "object";
-  const prettyValue = !r.view
-    ? ""
-    : isObject
-      ? JSON.stringify(v, null, 2)
-      : String(v);
-  const match =
-    query() && prettyValue.toLowerCase().indexOf(query().toLowerCase());
-  const preview =
-    typeof match === "number" && match >= 0
-      ? prettyValue
-          .slice(Math.max(0, match - 30), match + 60)
-          .replace(/[{}"]/g, "")
-          .trim()
-      : !r.view
-        ? ""
-        : isObject
-          ? Object.keys(v).length +
-            (Object.keys(v).length === 1 ? " item" : " items") +
-            (Object.keys(v).length
-              ? " · " + Object.keys(v).slice(0, 3).join(" · ")
-              : "")
-          : String(v).slice(0, 150);
-  return (
-    '<tr data-id="' +
-    r.id +
-    '" tabindex="0" onclick="toggleRow(this)" onkeydown="if(event.target===this&&event.key===&quot;Enter&quot;)toggleRow(this)"><td title="' +
-    esc(r.name) +
-    '">' +
-    (openId === r.id ? "▾ " : "▸ ") +
-    highlight(r.name) +
-    (r.view
-      ? '<span class="preview">' + highlight(preview) + "</span>"
-      : "") +
-    "</td><td>" +
-    esc(tab === 3 ? r.t : r.fields[1]) +
-    "</td><td>" +
-    esc(r.fields[2]) +
-    '</td><td><span class="chip ' +
-    r.env +
-    '">' +
-    r.env.toUpperCase() +
-    '</span></td><td><span class="chip ' +
-    (!r.view || r.view.partial ? "warn" : "safe") +
-    '">' +
-    r.fields[4] +
-    "</span></td><td>" +
-    (r.cmd
-      ? '<button class="copy" aria-label="Copy ' +
-        esc(r.name) +
-        ' command" title="Copy output command" onclick="event.stopPropagation();copyCommand(' +
-        r.id +
-        ')"><svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 16 16"><rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M10 3V2H2v8h1"/></svg>Copy</button>'
-      : "Unavailable") +
-    "</td></tr>" +
-    (openId === r.id
-      ? '<tr><td class="detail" colspan="6">' +
-        outputDetail(r, v, prettyValue) +
-        "</td></tr>"
-      : "")
-  );
+  const prettyValue = !r.view ? "" : isObject ? JSON.stringify(v, null, 2) : String(v);
+  const q = query().toLowerCase();
+  const match = q ? prettyValue.toLowerCase().indexOf(q) : -1;
+  let preview = prettyValue.slice(0, 150);
+  if (match >= 0) {
+    preview = prettyValue.slice(Math.max(0, match - 30), match + 60).replace(/[{}"]/g, "").trim();
+  } else if (isObject) {
+    const keys = Object.keys(v);
+    preview = `${keys.length} ${keys.length === 1 ? "item" : "items"}`;
+    if (keys.length) preview += " · " + keys.slice(0, 3).join(" · ");
+  }
+  const copy = r.cmd
+      ? `<button class="copy" aria-label="Copy ${esc(r.name)} command" title="Copy output command"
+          onclick="event.stopPropagation();copyCommand(${r.id})">
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 16 16"><rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M10 3V2H2v8h1"/></svg>Copy</button>`
+      : "Unavailable";
+  const open = openId === r.id;
+  const line = `<tr data-id="${r.id}" tabindex="0" onclick="toggleRow(this)"
+    onkeydown="if(event.target===this&&event.key===&quot;Enter&quot;)toggleRow(this)">
+    <td title="${esc(r.name)}">${open ? "▾ " : "▸ "}${highlight(r.name)}${r.view ? `<span class="preview">${highlight(preview)}</span>` : ""}</td>
+    <td>${esc(tab === 3 ? r.t : r.fields[1])}</td><td>${esc(r.fields[2])}</td>
+    <td>${envChip(r.env)}</td><td><span class="chip ${!r.view || r.view.partial ? "warn" : "safe"}">${r.fields[4]}</span></td>
+    <td>${copy}</td></tr>`;
+  if (!open) return line;
+  return line + `<tr><td class="detail" colspan="6">${outputDetail(r, v, prettyValue)}</td></tr>`;
 }
 // Build both directions once, on first use. Row offsets are local to a state.
 let graphReady = false;
@@ -1063,21 +954,11 @@ function mountGraph(section, root, state) {
         .slice(1)
         .map(
           (label) =>
-            '<small class="graph-preview" title="' +
-            esc(label) +
-            '">' +
-            highlight(label) +
-            "</small>",
+            `<small class="graph-preview" title="${esc(label)}">${highlight(label)}</small>`,
         )
         .join("");
       const instanceButton = members
-        ? '<button class="graph-members" data-members="' +
-          key +
-          '" aria-haspopup="dialog" title="' +
-          esc(type + " · " + scope) +
-          '">' +
-          members.length +
-          " instances</button>"
+        ? `<button class="graph-members" data-members="${key}" aria-haspopup="dialog" title="${esc(type + " · " + scope)}">${members.length} instances</button>`
         : "";
       const controls = ["up", "down"]
         .map((direction) => {
@@ -1090,21 +971,9 @@ function mountGraph(section, root, state) {
           const arrow = direction === "up" ? "←" : "→";
           const side = direction === "up" ? "dependencies" : "consumers";
           const button = (action, label, text) =>
-            '<button data-key="' +
-            key +
-            '" data-dir="' +
-            direction +
-            '" data-action="' +
-            action +
-            '" aria-label="' +
-            esc(
+            `<button data-key="${key}" data-dir="${direction}" data-action="${action}" aria-label="${esc(
               label + " " + side + " for " + (block ? type : title || type),
-            ) +
-            '" title="' +
-            esc(label + " " + side) +
-            '">' +
-            text +
-            "</button>";
+            )}" title="${esc(label + " " + side)}">${text}</button>`;
           const remaining = page.links.length - page.shown;
           return page.shown
             ? button("collapse", "Collapse", arrow + " −") +
@@ -1115,38 +984,16 @@ function mountGraph(section, root, state) {
         })
         .join(" ");
       const address = block ? r.block : resourceAddress(r);
-      return (
-        '<div class="graph-node' +
-        (central ? " center" : "") +
-        '" data-node="' +
-        key +
-        '" title="' +
-        esc(
-          [
-            block ? type : title || type,
-            detail,
-            scope,
-            "Terraform " + address,
-          ]
-            .filter(Boolean)
-            .join(" · "),
-        ) +
-        '">' +
-        (central || block ? `<strong>${highlight(headline)}</strong>` : resourceButton(r, headline)) +
-        (block
-          ? preview
-          : "<small>" + highlight(detail || type) + "</small>") +
-        '<small class="graph-scope">' +
-        esc(scope) +
-        "</small>" +
-        (instanceButton || controls
-          ? '<div class="graph-node-actions">' +
-            instanceButton +
-            controls +
-            "</div>"
-          : "") +
-        "</div>"
-      );
+      const tooltip = [block ? type : title || type, detail, scope, "Terraform " + address]
+        .filter(Boolean).join(" · ");
+      const heading = central || block
+        ? `<strong>${highlight(headline)}</strong>`
+        : resourceButton(r, headline);
+      const actions = instanceButton || controls
+        ? `<div class="graph-node-actions">${instanceButton}${controls}</div>` : "";
+      return `<div class="graph-node${central ? " center" : ""}" data-node="${key}" title="${esc(tooltip)}">
+        ${heading}${block ? preview : `<small>${highlight(detail || type)}</small>`}
+        <small class="graph-scope">${esc(scope)}</small>${actions}</div>`;
     }).join("");
 
     // Read intrinsic card heights in one pass before assigning positions.
@@ -1319,35 +1166,18 @@ function row(r) {
     .map((v, j) => {
       let content = highlight(v || "—");
       if (j === 3)
-        content =
-          '<span class="chip ' +
-          r.env +
-          '">' +
-          r.env.toUpperCase() +
-          "</span>";
+        content = envChip(r.env);
       if (!j && !r.name)
         content = '<span class="muted">↳ ' + content + "</span>";
       if (!j && (summary || stale(r) || r.taint))
         content += '<span class="minor">' + highlight(summary) + "</span>";
       return (
-        '<td class="' +
-        (i.nsg && [0, 1, 4].includes(j) ? "network" : "") +
-        '" title="' +
-        esc(j === 1 ? r.t : v) +
-        '">' +
-        content +
-        "</td>"
+        `<td class="${i.nsg && [0, 1, 4].includes(j) ? "network" : ""}" title="${esc(j === 1 ? r.t : v)}">${content}</td>`
       );
     })
     .join("");
   const line =
-    '<tr tabindex="0" data-id="' +
-    r.id +
-    '" class="' +
-    (r.id === openId ? "open" : "") +
-    '" onclick="toggleRow(this)" onkeydown="if(event.key===&quot;Enter&quot;)toggleRow(this)">' +
-    cells +
-    "</tr>";
+    `<tr tabindex="0" data-id="${r.id}" class="${r.id === openId ? "open" : ""}" onclick="toggleRow(this)" onkeydown="if(event.key===&quot;Enter&quot;)toggleRow(this)">${cells}</tr>`;
   if (openId !== r.id) return line;
   return line + '<tr><td class="detail" colspan="6"><div class="inspector" tabindex="-1" role="region" aria-label="Resource details"></div></td></tr>';
 }
@@ -1472,21 +1302,9 @@ function groupRows(g, n) {
         ? stacks.join(" · ")
         : stacks.length + " stacks";
   const head =
-    '<tr class="groupRow"><td colspan="6"><button aria-expanded="' +
-    expanded +
-    '" onclick="expand(' +
-    n +
-    ')"><span>' +
-    (expanded ? "▾" : "▸") +
-    "</span><b>" +
-    highlight(label) +
-    "</b><em>" +
-    g.length +
-    '</em><span class="summary">' +
-    highlight(description) +
-    "</span><small>" +
-    summary +
-    "</small></button></td></tr>";
+    `<tr class="groupRow"><td colspan="6"><button aria-expanded="${expanded}" onclick="expand(${n})">
+      <span>${expanded ? "▾" : "▸"}</span><b>${highlight(label)}</b><em>${g.length}</em>
+      <span class="summary">${highlight(description)}</span><small>${summary}</small></button></td></tr>`;
   if (!expanded) return head;
   const sorted =
     r.info?.priority && sort < 0
@@ -1496,13 +1314,7 @@ function groupRows(g, n) {
     head +
     sorted.slice(0, limit).map(row).join("") +
     (g.length > limit
-      ? '<tr><td colspan="6"><button onclick="expand(' +
-        n +
-        ',true)">Show ' +
-        Math.min(20, g.length - limit) +
-        " more · " +
-        (g.length - limit) +
-        " remaining</button></td></tr>"
+      ? `<tr><td colspan="6"><button onclick="expand(${n},true)">Show ${Math.min(20, g.length - limit)} more · ${g.length - limit} remaining</button></td></tr>`
       : "")
   );
 }
@@ -1588,14 +1400,7 @@ function draw() {
       .map((c, i) =>
         tab === 3 && i === 5
           ? "<th>Action</th>"
-          : '<th onclick="dir=sort===' +
-            i +
-            "?-dir:1;sort=" +
-            i +
-            ';render()">' +
-            c +
-            (sort === i ? (dir > 0 ? " ↑" : " ↓") : "") +
-            "</th>",
+          : `<th onclick="dir=sort===${i}?-dir:1;sort=${i};render()">${c}${sort === i ? (dir > 0 ? " ↑" : " ↓") : ""}</th>`,
       )
       .join("") +
     "</tr>";
@@ -1614,23 +1419,15 @@ function draw() {
       : '<tr><td colspan="6" class="detail">No local state available. Run the dashboard again when this checkout has local state files.</td></tr>');
   const panel = $("tbody .inspector");
   if (panel) inspect(panel, list[openId]);
-  $("footer").hidden = display.length <= size;
-  $("footer").innerHTML =
-    (display.length ? page * size + 1 : 0) +
-    " – " +
-    Math.min(display.length, (page + 1) * size) +
-    " / " +
-    display.length +
-    (useGroups ? " groups · " + result.length + " records" : " records") +
-    '<span class="right">' +
-    (tab === 3
-      ? "Expand to view · Copy gets the command"
-      : "Select a group or row for details") +
-    "</span><button " +
-    (!page ? "disabled" : "") +
-    ' onclick="flip(-1)">Previous</button><button ' +
-    ((page + 1) * size >= display.length ? "disabled" : "") +
-    ' onclick="flip(1)">Next</button>';
+  const footer = $("footer");
+  footer.hidden = display.length <= size;
+  const end = Math.min(display.length, (page + 1) * size);
+  const count = useGroups ? `${display.length} groups · ${result.length} records` : `${display.length} records`;
+  const hint = tab === 3 ? "Expand to view · Copy gets the command" : "Select a group or row for details";
+  footer.innerHTML = `${display.length ? page * size + 1 : 0} – ${end} / ${count}
+    <span class="right">${hint}</span>
+    <button ${page ? "" : "disabled"} onclick="flip(-1)">Previous</button>
+    <button ${end === display.length ? "disabled" : ""} onclick="flip(1)">Next</button>`;
 }
 function flip(d) {
   page += d;

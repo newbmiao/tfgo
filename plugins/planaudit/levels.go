@@ -31,31 +31,7 @@ func orderGroups(groups []*group) {
 			if !local[g] || !g.Related {
 				continue
 			}
-			component := []*group{g}
-			local[g] = false
-			valid := true
-			action := g.Cards[0].Action
-			for i := 0; i < len(component); i++ {
-				node := component[i]
-				for _, c := range node.Cards {
-					if c.Action != action {
-						valid = false
-					}
-				}
-				for _, edges := range [][]*group{node.Deps, users[node]} {
-					for _, other := range edges {
-						if unseen, here := local[other]; !here {
-							valid = false
-						} else if unseen {
-							local[other] = false
-							component = append(component, other)
-						}
-					}
-				}
-			}
-			if valid && (action == "create" || action == "delete") {
-				rank(component, users, action == "delete")
-			}
+			rankComponent(g, local, users)
 		}
 		// Keep unranked groups in their original positions.
 		var sorted []*group
@@ -72,6 +48,34 @@ func orderGroups(groups []*group) {
 		}
 	}
 	order(groups)
+}
+
+func rankComponent(g *group, local map[*group]bool, users map[*group][]*group) {
+	component := []*group{g}
+	local[g] = false
+	valid := true
+	action := g.Cards[0].Action
+	for i := 0; i < len(component); i++ {
+		node := component[i]
+		for _, c := range node.Cards {
+			if c.Action != action {
+				valid = false
+			}
+		}
+		for _, edges := range [][]*group{node.Deps, users[node]} {
+			for _, other := range edges {
+				if unseen, here := local[other]; !here {
+					valid = false
+				} else if unseen {
+					local[other] = false
+					component = append(component, other)
+				}
+			}
+		}
+	}
+	if valid && (action == "create" || action == "delete") {
+		rank(component, users, action == "delete")
+	}
 }
 
 func rank(nodes []*group, users map[*group][]*group, reverse bool) {

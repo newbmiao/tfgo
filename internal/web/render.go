@@ -4,6 +4,7 @@ package web
 import (
 	"crypto/rand"
 	_ "embed"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -36,14 +37,9 @@ func Snapshot(a *core.App, name string, render Page) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer a.Remove(tmp)
-	err = render(f, false)
-	closed := f.Close()
-	if err != nil {
+	defer a.Remove(tmp) //nolint:errcheck // Already gone after a successful rename.
+	if err := errors.Join(render(f, false), f.Close()); err != nil {
 		return "", err
-	}
-	if closed != nil {
-		return "", closed
 	}
 	if err = a.Rename(tmp, dest); err != nil {
 		return "", err

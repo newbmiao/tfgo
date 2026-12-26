@@ -3,6 +3,7 @@ package resourcegraph
 
 import (
 	"github.com/newbmiao/tfgo/internal/core"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -94,10 +95,7 @@ func (g *Graph) Dependencies(address string) []string {
 
 func (g *Graph) dependencies(address string, node *Node) []string {
 	block := g.key(address)
-	var out []string
-	for target := range g.edges[block] {
-		out = append(out, target)
-	}
+	out := slices.Collect(maps.Keys(g.edges[block]))
 	for _, ref := range g.refs[block] {
 		if target := g.owner(block, ref, node); target != "" && target != block {
 			out = append(out, target)
@@ -108,8 +106,8 @@ func (g *Graph) dependencies(address string, node *Node) []string {
 }
 
 func canonical(id string) string {
-	if strings.HasPrefix(strings.ToLower(id), "/subscriptions/") {
-		return strings.TrimRight(strings.ToLower(id), "/")
+	if lower := strings.ToLower(id); strings.HasPrefix(lower, "/subscriptions/") {
+		return strings.TrimRight(lower, "/")
 	}
 	return id
 }

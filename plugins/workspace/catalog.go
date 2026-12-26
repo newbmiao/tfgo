@@ -32,7 +32,9 @@ func (u Unit) Config() string {
 	}
 	return u.Path()
 }
-func (u Unit) Label() string { return u.Layer + "." + strings.ReplaceAll(u.Key(), ":", ".") }
+func (u Unit) Backend() string  { return filepath.Join(u.Config(), "backend.hcl") }
+func (u Unit) VarsFile() string { return filepath.Join(u.Config(), "terraform.auto.tfvars") }
+func (u Unit) Label() string    { return u.Layer + "." + strings.ReplaceAll(u.Key(), ":", ".") }
 
 var slug = regexp.MustCompile("^[a-zA-Z0-9_][a-zA-Z0-9_-]*$")
 
@@ -64,7 +66,7 @@ func Discover(a *core.App, layer string) ([]Unit, error) {
 		u := Unit{layer, s, ""}
 		if layer == "base" {
 			files, _ := filepath.Glob(filepath.Join(a.Name(), u.Path(), "*.tf"))
-			if len(files) > 0 || exists(filepath.Join(a.Name(), u.Path(), "backend.hcl")) {
+			if len(files) > 0 || exists(filepath.Join(a.Name(), u.Backend())) {
 				list = append(list, u)
 			}
 			continue
@@ -75,8 +77,7 @@ func Discover(a *core.App, layer string) ([]Unit, error) {
 		}
 		for _, e := range envs {
 			u.Env = e
-			dir := filepath.Join(a.Name(), u.Config())
-			if exists(filepath.Join(dir, "terraform.auto.tfvars")) || (!a.Workspace.RequireVars && exists(filepath.Join(dir, "backend.hcl"))) {
+			if exists(filepath.Join(a.Name(), u.VarsFile())) || (!a.Workspace.RequireVars && exists(filepath.Join(a.Name(), u.Backend()))) {
 				list = append(list, u)
 			}
 		}
@@ -123,13 +124,15 @@ func Config(a *core.App, args []string, out io.Writer) error {
 		switch v {
 		case "-g", "--generate", "generate", "-v", "--verbose":
 		case "-h", "--help", "help":
-			fmt.Fprintln(out, "tfgo conf [-g] [-v]")
-			return nil
+			_, err := fmt.Fprintln(out, "tfgo conf [-g] [-v]")
+			return err
 		default:
 			return errors.New("unknown conf option")
 		}
 	}
-	fmt.Fprintf(out, "Project     %s\nTerraform   %s\n\n", a.Name(), terraformVersion(a.Name()))
+	if _, err := fmt.Fprintf(out, "Project     %s\nTerraform   %s\n\n", a.Name(), terraformVersion(a.Name())); err != nil {
+		return err
+	}
 	for _, layer := range []string{"base", "infra"} {
 		list, err := Discover(a, layer)
 		if err != nil {
@@ -142,9 +145,12 @@ func Config(a *core.App, args []string, out io.Writer) error {
 				names = append(names, u.Stack)
 			}
 		}
-		fmt.Fprintf(out, "%s\n  stacks  %s\n  units   %s\n  targets  -t (local blocks, state on demand; batch modules only)\n", layer, strings.Join(names, " "), strings.Join(keys, " "))
+		separator := ""
 		if layer == "base" {
-			fmt.Fprintln(out)
+			separator = "\n"
+		}
+		if _, err := fmt.Fprintf(out, "%s\n  stacks  %s\n  units   %s\n  targets  -t (local blocks, state on demand; batch modules only)\n%s", layer, strings.Join(names, " "), strings.Join(keys, " "), separator); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -152,7 +158,7 @@ func Config(a *core.App, args []string, out io.Writer) error {
 
 func csv(s string) []string {
 	var list []string
-	for _, v := range strings.Split(s, ",") {
+	for v := range strings.SplitSeq(s, ",") {
 		v = strings.TrimSpace(v)
 		if v != "" && !slices.Contains(list, v) {
 			list = append(list, v)
@@ -162,11 +168,14 @@ func csv(s string) []string {
 }
 
 type Request struct {
-	Units               []Unit
-	Op                  string
-	Args                []string
-	Batch, Menu, Target bool
+	Units                           []Unit
+	Op                              string
+	Args                            []string
+	Batch, Menu, Target, PickOutput bool
+	saved                           string // Resolved per unit for an explicit saved apply.
 }
+
+func (r Request) planning() bool { return r.Op == "plan" || r.Op == "apply" }
 
 func selectUnits(all []Unit, stacks, envs string) ([]Unit, error) {
 	var selected []Unit
@@ -200,8 +209,8 @@ func group(r *Request) error {
 			}
 			v = "--group=" + r.Args[i]
 		}
-		if strings.HasPrefix(v, "--group=") {
-			values := csv(strings.TrimPrefix(v, "--group="))
+		if after, ok := strings.CutPrefix(v, "--group="); ok {
+			values := csv(after)
 			if len(values) == 0 {
 				return errors.New("empty group")
 			}

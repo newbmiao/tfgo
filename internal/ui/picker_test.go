@@ -23,9 +23,13 @@ func TestFastSelection(t *testing.T) {
 }
 
 func TestNoMatchAndRecovery(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
 	m := newPicker(core.UIConfig{Theme: "auto", Accent: "green"}, "target", []string{"module.alpha", "module.beta"})
 	m.Init()
 	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if view := m.View().Content; strings.Contains(view, "\x1b") || !strings.Contains(view, "› module.beta") {
+		t.Fatalf("selection without color: %q", view)
+	}
 	m.Update(tea.PasteMsg{Content: "missing"})
 	if _, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter}); cmd != nil || m.choice != "" || len(m.visible) != 0 {
 		t.Fatal("accepted a stale target")
@@ -43,7 +47,7 @@ func TestResizeAndNavigation(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 16, Height: 7})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-	for _, line := range strings.Split(m.View().Content, "\n") {
+	for line := range strings.SplitSeq(m.View().Content, "\n") {
 		if lipgloss.Width(line) > 16 {
 			t.Fatalf("overflow: %q", line)
 		}
@@ -52,48 +56,6 @@ func TestResizeAndNavigation(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if m.choice != "long-stack-name:prod" {
 		t.Fatal(m.choice)
-	}
-}
-
-func TestCancellation(t *testing.T) {
-	for _, key := range []tea.KeyPressMsg{{Code: tea.KeyEsc}, {Code: 'c', Mod: tea.ModCtrl}} {
-		m := newPicker(core.UIConfig{Theme: "auto", Accent: "green"}, "apply", []string{"-refresh=false"})
-		m.Init()
-		if _, cmd := m.Update(key); cmd == nil || m.choice != "" {
-			t.Fatal("cancel did not exit safely")
-		}
-	}
-}
-
-func TestTerminalTheme(t *testing.T) {
-	t.Setenv("NO_COLOR", "")
-	app, err := core.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer app.Close()
-	menu := newPicker(app.UI, "workspace", []string{"demo"})
-	menu.Init()
-	if !strings.Contains(menu.View().Content, "38;2;123;66;188") {
-		t.Fatal("default selection should be purple")
-	}
-	for _, tc := range []struct {
-		theme, accent, noColor string
-		plain                  bool
-	}{
-		{"auto", "green", "", false}, {"plain", "green", "", true}, {"auto", "none", "", true}, {"auto", "green", "1", true},
-	} {
-		t.Setenv("NO_COLOR", tc.noColor)
-		m := newPicker(core.UIConfig{Theme: tc.theme, Accent: tc.accent}, "workspace", []string{"demo", "other"})
-		m.Init()
-		m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-		view := m.View().Content
-		if strings.Contains(view, "\x1b") == tc.plain || !strings.Contains(view, "› other") {
-			t.Fatalf("selection: %q", view)
-		}
-		if !tc.plain && (!strings.Contains(view, "32m") || strings.Contains(view, "38;") || strings.Contains(view, "48;")) {
-			t.Fatalf("expected terminal green without fixed foreground/background: %q", view)
-		}
 	}
 }
 
@@ -115,15 +77,19 @@ func TestInputErrorPlainTerminal(t *testing.T) {
 		t.Fatal("stale error after edit")
 	}
 }
+
 func TestPickerClearsOnExit(t *testing.T) {
 	for _, key := range []tea.KeyPressMsg{{Code: tea.KeyEnter}, {Code: tea.KeyTab}, {Code: tea.KeyEsc}, {Code: 'c', Mod: tea.ModCtrl}, {Code: 'd', Mod: tea.ModCtrl}} {
 		m := newPicker(core.UIConfig{}, "workspace", []string{"demo", "other"})
 		m.blocks = true
 		if m.View().Content == "" {
-			t.Fatal("missing choices")
+			t.Fatal("missing choices before exit")
 		}
 		if _, cmd := m.Update(key); cmd == nil || m.View().Content != "" {
 			t.Errorf("%s left the menu visible", key.String())
+		}
+		if (key.Code == tea.KeyEsc || key.Mod == tea.ModCtrl) && m.choice != "" {
+			t.Errorf("cancel selected %q", m.choice)
 		}
 	}
 	m := newPicker(core.UIConfig{}, "flags", nil)

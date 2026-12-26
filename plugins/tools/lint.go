@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -57,10 +58,9 @@ func (t tools) lint(args []string) error {
 	finish := func() {
 		j := pending[0]
 		pending = pending[1:]
-		if err := <-j.done; err != nil {
-			failed = append(failed, err)
-		}
-		j.log.WriteTo(t.out)
+		err := <-j.done
+		_, writeErr := j.log.WriteTo(t.out)
+		failed = append(failed, err, writeErr)
 	}
 	for _, dir := range slices.Sorted(maps.Keys(dirs)) {
 		if len(pending) == limit {
@@ -69,7 +69,7 @@ func (t tools) lint(args []string) error {
 		j := &job{done: make(chan error, 1)}
 		pending = append(pending, j)
 		unit := tools{t.App, &j.log, filepath.Join(t.Name(), dir)}
-		fmt.Fprintln(t.out, "init", dir)
+		failed = append(failed, t.println("init", dir))
 		init := exec.Command("terraform", "init", "-backend=false", "-input=false")
 		init.Dir, init.Stderr = unit.dir, unit.out
 		if err := init.Run(); err != nil {
@@ -81,18 +81,15 @@ func (t tools) lint(args []string) error {
 	for len(pending) > 0 {
 		finish()
 	}
-	stack := t.Workspace.LintTestStack
-	if stack == "" {
-		stack = t.Workspace.DefaultStack
-	}
-	fmt.Fprintln(t.out, "OPA Rego tests")
-	failed = append(failed, t.tflint(cfg, false, true, []string{"--chdir=" + filepath.Join(t.Name(), "base", stack)}))
+	stack := cmp.Or(t.Workspace.LintTestStack, t.Workspace.DefaultStack)
+	flags := []string{"--chdir=" + filepath.Join(t.Name(), "base", stack)}
+	failed = append(failed, t.println("OPA Rego tests"), t.tflint(cfg, false, true, flags))
 	return errors.Join(failed...)
 }
 
 func (t tools) varGroups() [][]string {
 	var groups [][]string
-	if t.Workspace.Profile == "project" && len(t.Workspace.EnvironmentOrder) > 0 {
+	if t.ProjectProfile() && len(t.Workspace.EnvironmentOrder) > 0 {
 		for _, env := range t.Workspace.EnvironmentOrder {
 			path := filepath.Join("config", env, "terraform.auto.tfvars")
 			if _, err := os.Stat(filepath.Join(t.dir, path)); err == nil {
@@ -125,8 +122,8 @@ func (t tools) lintDir(cfg, dir string) error {
 	module := len(parts) > 1 && (parts[0] == "base" || parts[0] == "infra") && parts[1] == "modules"
 	var failed []error
 	for _, flags := range t.varGroups() {
-		fmt.Fprintln(t.out, "lint", dir, strings.Join(flags, " "))
-		if !module && t.Workspace.Profile == "project" {
+		failed = append(failed, t.println("lint", dir, strings.Join(flags, " ")))
+		if !module && t.ProjectProfile() {
 			c := exec.Command("terraform", append([]string{"validate"}, flags...)...)
 			c.Dir, c.Stdout, c.Stderr = t.dir, t.out, t.out
 			if err := c.Run(); err != nil {
@@ -139,6 +136,21 @@ func (t tools) lintDir(cfg, dir string) error {
 	return errors.Join(failed...)
 }
 
+func (t tools) appendAdvisoryFlags(args []string, module bool) []string {
+	for _, plugin := range t.Advisories.Plugins {
+		args = append(args, "--enable-plugin="+plugin)
+	}
+	args = append(args, "--call-module-type=none", "--force", "--format=compact")
+	rules := t.Advisories.Rules
+	if module {
+		rules = slices.Concat(rules, t.Advisories.ModuleRules)
+	}
+	for _, rule := range rules {
+		args = append(args, "--only="+rule)
+	}
+	return args
+}
+
 func (t tools) tflint(cfg string, module, test bool, flags []string) error {
 	var failed []error
 	for _, kind := range []string{"policies", "advisories"} {
@@ -149,18 +161,8 @@ func (t tools) tflint(cfg string, module, test bool, flags []string) error {
 				continue
 			}
 			if !test {
-				fmt.Fprintln(t.out, "Terraform code quality (advisory)")
-				for _, plugin := range t.Advisories.Plugins {
-					args = append(args, "--enable-plugin="+plugin)
-				}
-				args = append(args, "--call-module-type=none", "--force", "--format=compact")
-				rules := t.Advisories.Rules
-				if module {
-					rules = slices.Concat(rules, t.Advisories.ModuleRules)
-				}
-				for _, rule := range rules {
-					args = append(args, "--only="+rule)
-				}
+				failed = append(failed, t.println("Terraform code quality (advisory)"))
+				args = t.appendAdvisoryFlags(args, module)
 			}
 		}
 		c := exec.Command("tflint", append(args, flags...)...)

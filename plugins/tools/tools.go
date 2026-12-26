@@ -3,6 +3,7 @@ package tools
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -39,6 +40,11 @@ func Run(a *core.App, cmd string, args []string, out io.Writer) error {
 		return errors.New("unknown tool")
 	}
 	return fn(tools{a, out, a.Name()}, args)
+}
+
+func (t tools) println(args ...any) error {
+	_, err := fmt.Fprintln(t.out, args...)
+	return err
 }
 
 func (t tools) call(name string, args ...string) error {

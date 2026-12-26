@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,7 +50,7 @@ func defaultRoot() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer CloseReader(f)
 	var cfg userConfig
 	if err := DecodeSettings(f, &cfg); err != nil {
 		return "", fmt.Errorf("%s: %w", path, err)
@@ -99,17 +100,8 @@ func SetDefaultRoot(root string) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".config-*")
-	if err != nil {
+	return WriteAtomic(path, func(w io.Writer) error {
+		_, err := w.Write(data)
 		return err
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(data)
-	if e := f.Close(); err == nil {
-		err = e
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
+	})
 }

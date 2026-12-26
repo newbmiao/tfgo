@@ -2,14 +2,12 @@ package dashboard
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"github.com/newbmiao/tfgo/internal/resourcegraph"
-	"github.com/newbmiao/tfgo/internal/web"
 	"io"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -17,6 +15,8 @@ import (
 	"sync"
 
 	"github.com/newbmiao/tfgo/internal/core"
+	"github.com/newbmiao/tfgo/internal/resourcegraph"
+	"github.com/newbmiao/tfgo/internal/web"
 	"github.com/newbmiao/tfgo/plugins/workspace"
 )
 
@@ -105,9 +105,8 @@ func links(rule resourceRule, a object) object {
 		case "":
 			info["target"] = label(target)
 		case "last":
-			scope := target
-			parts := strings.Split(strings.TrimRight(scope, "/"), "/")
-			if arm(scope) != "" && len(parts) >= 5 && !blocked.MatchString(parts[len(parts)-2]) {
+			parts := strings.Split(strings.TrimRight(target, "/"), "/")
+			if arm(target) != "" && len(parts) >= 5 && !blocked.MatchString(parts[len(parts)-2]) {
 				info["target"] = label(parts[len(parts)-1])
 			}
 		default:
@@ -153,6 +152,41 @@ func links(rule resourceRule, a object) object {
 	return info
 }
 
+func (rule resourceRule) displayName(attrs object, typ string, kind int) string {
+	if len(rule.Name) > 0 {
+		if name := label(rule.Name.UniqueString(attrs, core.LookupOptions{})); name != "" {
+			return name
+		}
+	}
+	if kind != 0 || blocked.MatchString(typ) {
+		return ""
+	}
+	return cmp.Or(label(attrs["name"]), label(attrs["display_name"]))
+}
+
+// State dependencies identify blocks. Only a singleton target is unambiguous.
+func linkBlocks(graph *resourcegraph.Graph, blocks map[string][]int, rows [][]any, inputs []input) {
+	for block, members := range blocks {
+		var ids, local []int
+		for _, dep := range graph.Dependencies(block) {
+			targets := blocks[dep]
+			if len(targets) > 0 {
+				ids = append(ids, targets[0])
+			}
+			if len(targets) == 1 {
+				local = append(local, targets[0])
+			}
+		}
+		if len(ids) > 0 {
+			slices.Sort(ids)
+			rows[members[0]][7].(object)["deps"] = ids
+			for _, i := range members {
+				inputs[i].Local = local
+			}
+		}
+	}
+}
+
 func (state localState) snapshot(rules map[string]resourceRule) *snapshot {
 	rows := [][]any{}
 	regions := map[any]string{}
@@ -182,16 +216,7 @@ func (state localState) snapshot(rules map[string]resourceRule) *snapshot {
 			if inst.Index != nil || strings.Contains(addr, "[*]") {
 				info["instance"] = hashed(fmt.Sprint(r.Module, typ, r.Name, inst.Index))
 			}
-			display := ""
-			if len(rule.Name) > 0 {
-				display = label(rule.Name.UniqueString(attrs, core.LookupOptions{}))
-			}
-			if display == "" && kind == 0 && !blocked.MatchString(typ) {
-				display = label(attrs["name"])
-				if display == "" {
-					display = label(attrs["display_name"])
-				}
-			}
+			display := rule.displayName(attrs, typ, kind)
 			blocks[block] = append(blocks[block], len(rows))
 			for _, dep := range inst.Dependencies {
 				graph.Link(block, dep)
@@ -200,9 +225,8 @@ func (state localState) snapshot(rules map[string]resourceRule) *snapshot {
 			kindName, rg, loc := typ, label(attrs["resource_group_name"]), label(attrs["location"])
 			if len(rule.TypeField) > 0 {
 				raw := rule.TypeField.UniqueString(attrs, core.LookupOptions{})
-				if name := label(strings.SplitN(raw, "@", 2)[0]); name != "" {
-					kindName = name
-				}
+				name, _, _ := strings.Cut(raw, "@")
+				kindName = cmp.Or(label(name), typ)
 				if rg == "" {
 					rg = segment(attrs["id"], "resourceGroups")
 				}
@@ -221,26 +245,7 @@ func (state localState) snapshot(rules map[string]resourceRule) *snapshot {
 			r[4] = regions[r[7].(object)["link"]]
 		}
 	}
-	// State dependencies identify blocks. Only a singleton target is unambiguous.
-	for block, members := range blocks {
-		var ids, local []int
-		for _, dep := range graph.Dependencies(block) {
-			targets := blocks[dep]
-			if len(targets) > 0 {
-				ids = append(ids, targets[0])
-			}
-			if len(targets) == 1 {
-				local = append(local, targets[0])
-			}
-		}
-		if len(ids) > 0 {
-			slices.Sort(ids)
-			rows[members[0]][7].(object)["deps"] = ids
-			for _, i := range members {
-				inputs[i].Local = local
-			}
-		}
-	}
+	linkBlocks(graph, blocks, rows, inputs)
 	return &snapshot{Rows: rows, Inputs: inputs}
 }
 
@@ -251,6 +256,24 @@ type projections struct {
 }
 
 var portRange = regexp.MustCompile(`^(?:\*|[0-9]{1,5}(?:-[0-9]{1,5})?)$`)
+
+func (p projections) visibleScalar(name, key string, depth int, v any) bool {
+	allowed := depth == 0 && slices.Contains(p.Scalars, name) ||
+		depth == 1 && slices.Contains(p.Maps, name) ||
+		depth > 0 && slices.Contains(p.Fields, key) ||
+		depth == 2 && slices.Contains(p.Nested[name], key)
+	if !allowed {
+		return false
+	}
+	switch value := v.(type) {
+	case bool, float64:
+		return true
+	case string:
+		return label(value) != "" || depth == 0 && slices.Contains(p.Multiline, name) &&
+			len(value) <= 16000 && !blocked.MatchString(value) && !strings.Contains(strings.ToLower(value), "sig=")
+	}
+	return false
+}
 
 func (p projections) project(name string, val any) any {
 	hidden := false
@@ -286,15 +309,8 @@ func (p projections) project(name string, val any) any {
 				return out
 			}
 		default:
-			if depth == 0 && slices.Contains(p.Scalars, name) || depth == 1 && slices.Contains(p.Maps, name) || depth > 0 && slices.Contains(p.Fields, k) || depth == 2 && slices.Contains(p.Nested[name], k) {
-				switch v.(type) {
-				case bool, float64:
-					return v
-				case string:
-					if text := v.(string); label(v) != "" || depth == 0 && slices.Contains(p.Multiline, name) && len(text) <= 16000 && !blocked.MatchString(text) && !strings.Contains(strings.ToLower(text), "sig=") {
-						return v
-					}
-				}
+			if p.visibleScalar(name, k, depth, v) {
+				return v
 			}
 		}
 		hidden = true
@@ -307,8 +323,7 @@ func (p projections) project(name string, val any) any {
 	return object{"data": result, "partial": hidden}
 }
 func inventory(a *core.App, u workspace.Unit, p projections) *snapshot {
-	folder := u.Config()
-	data, err := a.ReadFile(filepath.Join(folder, "backend.hcl"))
+	data, err := a.ReadFile(u.Backend())
 	if err != nil {
 		return nil
 	}
@@ -317,7 +332,7 @@ func inventory(a *core.App, u workspace.Unit, p projections) *snapshot {
 		return nil
 	}
 	path := filepath.Join(u.Path(), string(m[1]))
-	expected := filepath.Join(folder, "terraform.tfstate")
+	expected := filepath.Join(u.Config(), "terraform.tfstate")
 	if path != expected && path != filepath.Join(".tfstate", expected) {
 		return nil
 	}
@@ -325,7 +340,7 @@ func inventory(a *core.App, u workspace.Unit, p projections) *snapshot {
 	if err != nil {
 		return nil
 	}
-	defer f.Close()
+	defer core.CloseReader(f)
 	st, err := f.Stat()
 	if err != nil {
 		return nil
@@ -374,31 +389,15 @@ func previous(a *core.App, version string) inventoryData {
 	if !ok {
 		return nil
 	}
-	raw, _, _ = bytes.Cut(raw, []byte("</script>"))
+	raw, _, ok = bytes.Cut(raw, []byte("</script>"))
 	var prior inventoryData
-	if json.Unmarshal(raw, &prior) != nil {
+	if !ok || json.Unmarshal(raw, &prior) != nil {
 		return nil
 	}
 	for _, stack := range prior {
 		for _, record := range stack {
-			if record == nil {
-				continue
-			}
-			if len(record.Inputs) != len(record.Rows) {
+			if record != nil && !record.valid() {
 				return nil
-			}
-			for i, row := range record.Rows {
-				if len(row) != 8 {
-					return nil
-				}
-				if info, _ := row[7].(object); info == nil {
-					return nil
-				}
-				for _, j := range record.Inputs[i].Local {
-					if j < 0 || j >= len(record.Rows) {
-						return nil
-					}
-				}
 			}
 		}
 	}
@@ -416,39 +415,19 @@ func (x *Explorer) Render(w io.Writer, a *core.App, events any, days int, live b
 	defer x.mu.Unlock()
 	data := inventoryData{}
 	var states []*snapshot
-	var cfg struct {
-		Outputs   projections
-		Resources map[string]resourceRule
-	}
-	const file = "tf/customize/dashboard.yaml"
-	if b, err := a.ReadFile(file); err == nil {
-		if err := core.DecodeSettings(bytes.NewReader(b), &cfg); err != nil {
-			return fmt.Errorf("%s: %w", file, err)
-		}
-	} else if !os.IsNotExist(err) {
+	fields, labels, err := dashboardSettings(a)
+	if err != nil {
 		return err
 	}
-	fields := cfg.Outputs
-	fields.Resources = cfg.Resources
-	for typ, r := range fields.Resources {
-		if typ == "" || r.Order < 0 || !slices.Contains([]string{"", "group", "rule", "association"}, r.Network) || (r.Segment != "" && len(r.Target) == 0) {
-			return fmt.Errorf("invalid dashboard resource rule for %q", typ)
-		}
-	}
-	display := map[string]object{}
-	for typ, r := range fields.Resources {
-		if r.Label != "" || r.Order != 0 {
-			display[typ] = object{"Label": r.Label, "Order": r.Order}
-		}
-	}
-	labels, _ := json.Marshal(display)
 	settings, _ := json.Marshal(fields)
 	version := "tfgo-v6-" + hashed(string(settings))
-	prior := x.last
-	if version != x.version {
-		prior = nil
-	}
-	loaded := prior != nil
+	// Read the offline snapshot at most once, and only when a state is unavailable.
+	previousInventory := sync.OnceValue(func() inventoryData {
+		if x.version == version && x.last != nil {
+			return x.last
+		}
+		return previous(a, version)
+	})
 	for _, layer := range []string{"base", "infra"} {
 		list, err := workspace.Discover(a, layer)
 		if err != nil {
@@ -459,19 +438,12 @@ func (x *Explorer) Render(w io.Writer, a *core.App, events any, days int, live b
 			if data[k] == nil {
 				data[k] = map[string]*snapshot{}
 			}
-			env := u.Env
-			if env == "" {
-				env = "base"
-			}
+			env := cmp.Or(u.Env, "base")
 			record := inventory(a, u, fields)
 			if record == nil {
-				if !loaded {
-					prior = previous(a, version)
-					loaded = true
-				}
-				if last := prior[k][env]; last != nil {
-					last.Stale = true
-					record = last
+				record = previousInventory()[k][env]
+				if record != nil {
+					record.Stale = true
 				}
 			}
 			data[k][env] = record
@@ -498,4 +470,27 @@ func (x *Explorer) Render(w io.Writer, a *core.App, events any, days int, live b
 	span := fmt.Sprintf("%d days · UTC%s", days, a.Now.Format("-07:00"))
 	_, err = strings.NewReplacer("tfgo-v1", version, "RANGE_HERE", span, "HISTORY_LINK", link, "STAMP_HERE", mode+" · "+a.Now.Format("15:04:05"), "RESOURCE_RULES_HERE", string(labels), "DATA_HERE", string(payload), "RUNS_HERE", string(runs)).WriteString(w, page)
 	return err
+}
+
+func dashboardSettings(a *core.App) (projections, []byte, error) {
+	var cfg struct {
+		Outputs   projections
+		Resources map[string]resourceRule
+	}
+	if err := core.LoadOptionalSettings(a.Root, "tf/customize/dashboard.yaml", &cfg); err != nil {
+		return projections{}, nil, err
+	}
+	fields := cfg.Outputs
+	fields.Resources = cfg.Resources
+	display := map[string]object{}
+	for typ, r := range fields.Resources {
+		if typ == "" || r.Order < 0 || !slices.Contains([]string{"", "group", "rule", "association"}, r.Network) || (r.Segment != "" && len(r.Target) == 0) {
+			return projections{}, nil, fmt.Errorf("invalid dashboard resource rule for %q", typ)
+		}
+		if r.Label != "" || r.Order != 0 {
+			display[typ] = object{"Label": r.Label, "Order": r.Order}
+		}
+	}
+	labels, _ := json.Marshal(display)
+	return fields, labels, nil
 }

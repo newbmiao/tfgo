@@ -13,6 +13,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/newbmiao/tfgo/internal/core"
 )
 
 // No filesystem routes. A fresh random URL grants read access only to these views.
@@ -32,7 +34,7 @@ func (s Site) handler(host, prefix string) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
-		if r.Method != "GET" || r.Host != host || !strings.HasPrefix(r.URL.Path, prefix) || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		if r.Method != http.MethodGet || r.Host != host || !strings.HasPrefix(r.URL.Path, prefix) || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 			http.NotFound(w, r)
 			return
 		}
@@ -52,7 +54,7 @@ func (s Site) handler(host, prefix string) http.Handler {
 			if args := r.URL.Query()["arg"]; len(args) > 0 && s.Filter != nil {
 				page, err = s.Filter(name, args)
 				if err != nil {
-					http.Error(w, "Invalid filters", 400)
+					http.Error(w, "Invalid filters", http.StatusBadRequest)
 					return
 				}
 			}
@@ -68,20 +70,20 @@ func (s Site) handler(host, prefix string) http.Handler {
 			return
 		}
 		if err != nil {
-			http.Error(w, "Unable to read local data. Check the checkout and retry.", 500)
+			http.Error(w, "Unable to read local data. Check the checkout and retry.", http.StatusInternalServerError)
 			return
 		}
 		if s.activity != nil {
 			s.activity()
 		}
 		h.Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(b.Bytes())
+		_, _ = w.Write(b.Bytes())
 	})
 }
 
-func (s *Site) expire(close func()) *time.Timer {
+func (s *Site) expire(shutdown func()) *time.Timer {
 	const idle = 15 * time.Minute
-	timer := time.AfterFunc(idle, close)
+	timer := time.AfterFunc(idle, shutdown)
 	s.activity = func() { timer.Reset(idle) }
 	return timer
 }
@@ -91,14 +93,13 @@ func (s Site) Serve(out io.Writer, start string) error {
 	if err != nil {
 		return err
 	}
-	defer ln.Close()
 	host, prefix := ln.Addr().String(), "/"+rand.Text()+"/"
 	srv := &http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second}
-	timer := s.expire(func() { srv.Close() })
+	timer := s.expire(func() { _ = srv.Close() })
 	defer timer.Stop()
 	srv.Handler = s.handler(host, prefix)
 	if _, err = fmt.Fprintln(out, "http://"+host+prefix+start); err != nil {
-		return err
+		return errors.Join(err, ln.Close())
 	}
 	if err = srv.Serve(ln); errors.Is(err, http.ErrServerClosed) {
 		return nil
@@ -117,16 +118,20 @@ func start(args []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer pipe.Close()
+	defer core.CloseReader(pipe)
 	if err = cmd.Start(); err != nil {
 		return "", err
 	}
 	line, err := bufio.NewReader(pipe).ReadString('\n')
 	if err != nil || !strings.HasPrefix(line, "http://127.0.0.1:") {
-		cmd.Process.Kill()
-		cmd.Wait()
+		if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			return "", fmt.Errorf("stop dashboard: %w", err)
+		}
+		_ = cmd.Wait() // A killed child normally exits with an error.
 		return "", errors.New("could not start dashboard; run with --serve for diagnostics")
 	}
-	cmd.Process.Release()
+	if err := cmd.Process.Release(); err != nil {
+		return "", fmt.Errorf("release dashboard process: %w", err)
+	}
 	return strings.TrimSpace(line), nil
 }

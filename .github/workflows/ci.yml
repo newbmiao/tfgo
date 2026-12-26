@@ -8,9 +8,12 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      TFGO_PARITY_BIN: ${{ github.workspace }}/bin/tfgo
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
@@ -24,16 +27,63 @@ jobs:
       - run: python -m pip install pre-commit==4.7.0
       - name: Scan checkout for secrets
         run: pre-commit run scan-checkout --hook-stage manual --all-files
+      - name: Build release binary for both parity suites
+        run: |
+          make release
+          version=$("$TFGO_PARITY_BIN" version)
+          echo "$version"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            test "$version" = "tfgo $GITHUB_REF_NAME"
+          fi
       - name: Run pre-commit checks
         env:
-          SKIP: gitleaks
+          SKIP: gitleaks,go-test
         run: pre-commit run --all-files
+      - name: Run Go tests including CLI parity
+        run: go test -count=1 ./...
       - name: Test in headless Chrome
         env:
           # Ubuntu's AppArmor profile allows this Chrome binary to use its sandbox.
           TFGO_TEST_CHROME: /usr/bin/google-chrome
-        run: go -C parity/browser test ./...
+        run: go -C parity/browser test -count=1 ./...
       - name: Test versioned installs
         run: |
           go mod download
           python3 parity/install.py
+
+  windows:
+    strategy:
+      matrix:
+        runner: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: go run ./cmd/tfgo --root testdata/portable config-check
+      - run: go test ./internal/web
+
+  release:
+    needs: [checks, windows]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
+        with:
+          version: v2.20.7
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

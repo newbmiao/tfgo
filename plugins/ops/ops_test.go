@@ -2,8 +2,7 @@ package ops
 
 import (
 	"errors"
-	"github.com/newbmiao/tfgo/internal/core"
-	"os"
+	"github.com/newbmiao/tfgo/internal/testutil"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -15,12 +14,7 @@ func TestOpsDiscovery(t *testing.T) {
 	put := func(name, data string) {
 		t.Helper()
 		file := filepath.Join(root, name)
-		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte(data), 0700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Write(t, file, data, 0700)
 	}
 	put("tf/customize/ops.yaml", "allow: {tools: [ok.py]}\nlog:\n  skip: [custom]\n  flags: [--brief]\n  values: {--region: [east]}\nroutes:\n  demo custom: tf/customize/demo.sh\n")
 	put("scripts/tools/hidden.py", "#!/usr/bin/env python3\n")
@@ -30,18 +24,12 @@ func TestOpsDiscovery(t *testing.T) {
 	put("scripts/demo/show.sh", "#!/bin/bash\necho from-shell")
 	put("tf/customize/demo.sh", "#!/bin/bash\necho custom")
 	t.Setenv("RUN_LOG", "1")
-	a, err := core.Open(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	a := testutil.Open(t, root)
 	var out strings.Builder
 	call := func(args ...string) string {
 		t.Helper()
 		out.Reset()
-		if err := Run(a, args, strings.NewReader(""), &out); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Must(t, Run(a, args, strings.NewReader(""), &out))
 		return out.String()
 	}
 	if got := call("list", "--refresh"); !strings.Contains(got, "ok.py") || strings.Contains(got, "hidden") || strings.Contains(got, "ignore") || strings.Contains(got, "show.py") {
@@ -66,7 +54,7 @@ sys.exit(17)
 		t.Fatal("missing new script")
 	}
 	var exit *exec.ExitError
-	err = Run(a, []string{"demo", "nested", "sample", "two words", "", "--token", "private"}, nil, &out)
+	err := Run(a, []string{"demo", "nested", "sample", "two words", "", "--token", "private"}, nil, &out)
 	if !errors.As(err, &exit) || exit.ExitCode() != 17 {
 		t.Fatalf("unexpected result: %v", err)
 	}

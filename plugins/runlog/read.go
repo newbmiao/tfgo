@@ -6,13 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/newbmiao/tfgo/internal/core"
-	"github.com/newbmiao/tfgo/plugins/planaudit"
 	"os"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/newbmiao/tfgo/internal/audit"
+	"github.com/newbmiao/tfgo/internal/core"
 )
 
 // Only read wrapper metadata. Console output and resource lists in text logs
@@ -28,7 +29,7 @@ func legacy(line string) []Event {
 	}
 	run := fmt.Sprintf("%x", sha256.Sum256([]byte(line)))[:16]
 	var result []Event
-	for _, unit := range strings.Split(fields[2], " | ") {
+	for unit := range strings.SplitSeq(fields[2], " | ") {
 		e := Event{Version: 1, RunID: run, Timestamp: stamp, Timing: fields[3], Outcome: fields[1], Source: strings.Trim(fields[4], "[]")}
 		if status, rest, ok := strings.Cut(unit, ": "); ok {
 			e.Outcome = status
@@ -55,7 +56,7 @@ func legacy(line string) []Event {
 			continue
 		}
 		e.Command, e.Args = args[0], args[1:]
-		for _, s := range strings.Split(e.Stack, ",") {
+		for s := range strings.SplitSeq(e.Stack, ",") {
 			x := e
 			x.Stack = s
 			if x.sanitize() == nil {
@@ -74,7 +75,7 @@ func readFile(a *core.App, path string, native bool, visit func(Row)) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer core.CloseReader(f)
 	scan := bufio.NewScanner(f)
 	scan.Buffer(nil, 8<<20)
 	for scan.Scan() {
@@ -84,7 +85,7 @@ func readFile(a *core.App, path string, native bool, visit func(Row)) error {
 				// v2 stored counts under the same keys as v3 address lists.
 				var old struct {
 					Event
-					Counts planaudit.Counts `json:"changes"`
+					Counts audit.Counts `json:"changes"`
 				}
 				if json.Unmarshal(scan.Bytes(), &old) != nil || old.Version != 2 {
 					continue
@@ -112,11 +113,10 @@ var milliseconds = regexp.MustCompile(`[0-9]+(?:[.][0-9]+)?ms`)
 type Filter struct{ Stack, Environment, Resource string }
 
 func Read(a *core.App, days int, query string, filter Filter) ([]Row, error) {
-	if days < 1 || days > a.RunLog.RetentionDays {
+	if !a.ValidDays(days) {
 		return nil, fmt.Errorf("days must be 1..%d", a.RunLog.RetentionDays)
 	}
-	start := a.Now.AddDate(0, 0, 1-days).Format(time.DateOnly)
-	end := a.Now.Format(time.DateOnly)
+	first, end := a.DayStart(1-days), a.DayStart(1)
 
 	query = strings.ToLower(query)
 	resource := strings.ToLower(filter.Resource)
@@ -124,8 +124,7 @@ func Read(a *core.App, days int, query string, filter Filter) ([]Row, error) {
 	visit := func(row Row) {
 		e := &row.Event
 		e.Timestamp = e.Timestamp.In(a.Zone)
-		d := e.Timestamp.Format(time.DateOnly)
-		if d < start || d > end || (filter.Stack != "" && !strings.EqualFold(filter.Stack, e.Stack)) || (filter.Environment != "" && !strings.EqualFold(filter.Environment, e.Env)) {
+		if e.Timestamp.Before(first) || !e.Timestamp.Before(end) || (filter.Stack != "" && !strings.EqualFold(filter.Stack, e.Stack)) || (filter.Environment != "" && !strings.EqualFold(filter.Environment, e.Env)) {
 			return
 		}
 		if strings.Contains(e.Timing, "ms") {
@@ -146,9 +145,9 @@ func Read(a *core.App, days int, query string, filter Filter) ([]Row, error) {
 	}
 	// Legacy files use UTC+8. Include adjacent dates when viewing another zone.
 	oldZone := time.FixedZone("tf", 8*3600)
-	midnight := time.Date(a.Now.Year(), a.Now.Month(), a.Now.Day(), 0, 0, 0, 0, a.Zone)
-	last := midnight.AddDate(0, 0, 1).Add(-time.Second).In(oldZone).Format(time.DateOnly)
-	for t := midnight.AddDate(0, 0, 1-days).In(oldZone); t.Format(time.DateOnly) <= last; t = t.AddDate(0, 0, 1) {
+	oldStart := first.In(oldZone)
+	oldStart = time.Date(oldStart.Year(), oldStart.Month(), oldStart.Day(), 0, 0, 0, 0, oldZone)
+	for t := oldStart; t.Before(end); t = t.AddDate(0, 0, 1) {
 		if err := readFile(a, "tmp/executions/tf/"+t.Format(time.DateOnly)+".log", false, visit); err != nil {
 			return nil, err
 		}

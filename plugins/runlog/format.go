@@ -47,15 +47,18 @@ func (r Row) Summary() string {
 	return r.legacyCounts.Summary()
 }
 
+func (r Row) StackPath() string { return r.Layer + "/" + r.Stack }
+
 func (r Row) Workspace() string {
 	if r.Layer == "" {
 		return "tf"
 	}
-	path := r.Layer + "/" + r.Stack
-	if r.Env != "" {
-		path += "/" + r.Env
-	}
-	return path
+	return strings.TrimSuffix(r.StackPath()+"/"+r.Env, "/")
+}
+
+func (r Row) fields(layout, duration string) []string {
+	command := strings.Join(append([]string{r.Command}, r.Args...), " ")
+	return []string{r.Timestamp.Format(layout), r.Outcome, r.Workspace(), command, duration}
 }
 
 func (r Row) Text() string {
@@ -63,7 +66,7 @@ func (r Row) Text() string {
 	if phases := r.DurationMS.appendPhases(nil); len(phases) > 0 {
 		total += " (" + strings.Join(phases, " ") + ")"
 	}
-	fields := []string{r.Timestamp.Format("01-02 15:04:05"), r.Outcome, r.Workspace(), strings.Join(append([]string{r.Command}, r.Args...), " "), total}
+	fields := r.fields("01-02 15:04:05", total)
 	if counts := r.Summary(); counts != "" {
 		fields = append(fields, counts)
 	}
@@ -74,7 +77,7 @@ func (r Row) Text() string {
 }
 
 func (r Row) Verbose() string {
-	fields := []string{r.Timestamp.Format(time.RFC3339), r.Outcome, r.Workspace(), strings.Join(append([]string{r.Command}, r.Args...), " "), r.Metrics(), "[" + r.Source + "]", "run=" + r.RunID}
+	fields := append(r.fields(time.RFC3339, r.Metrics()), "["+r.Source+"]", "run="+r.RunID)
 	if r.PlanID != "" {
 		fields = append(fields, "planjson="+r.PlanID)
 	}
