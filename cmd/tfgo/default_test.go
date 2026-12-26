@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/newbmiao/tfgo/internal/testutil"
 )
 
 func TestDefaultProject(t *testing.T) {
@@ -39,6 +41,9 @@ func TestDefaultProject(t *testing.T) {
 	call(one, "root")
 	call(two, "--root", "two", "root")
 	call("", "--root", "missing", "root")
+	call("", "--root")
+	call("", "use")
+	call("", "--root", "two", "use", "two")
 	call("", "use", "broken")
 	call("", "use", "unrelated")
 	call("", "use", "missing")
@@ -53,9 +58,7 @@ func TestDefaultProject(t *testing.T) {
 	t.Chdir(f.root)
 	call(two, "use", "~/two")
 	call(two, "root")
-	if err := os.Remove(filepath.Join(two, config)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Must(t, os.Remove(filepath.Join(two, config)))
 	call("", "root")
 	f.put(".tfgo/config.yaml", "defaultRoot: ~/one project\n")
 	call(one, "root")
@@ -71,22 +74,19 @@ func TestConfigReportsResolvedVersion(t *testing.T) {
 	f := setup(t)
 	f.put(config, "schemaVersion: 1\n")
 	f.put(".terraform-version", "latest\n")
-	f.put("bin/terraform", `#!/bin/sh
+	testutil.Write(t, filepath.Join(f.root, "bin/terraform"), `#!/bin/sh
 [ "$*" = "version -json" ] && [ "$TFENV_AUTO_INSTALL" = false ] && [ -f .terraform-version ] || exit 1
 echo '{"terraform_version":"1.9.7"}'
-`)
+`, 0700)
 	bin := filepath.Join(f.root, "bin")
-	if err := os.Chmod(filepath.Join(bin, "terraform"), 0700); err != nil {
-		t.Fatal(err)
-	}
 	t.Setenv("PATH", bin)
 	t.Chdir(t.TempDir())
-	got := f.call("", "conf")
+	got := f.call("conf")
 	if !strings.Contains(got, f.root) || !strings.Contains(got, "1.9.7") {
 		t.Fatal(got)
 	}
 	t.Setenv("PATH", t.TempDir())
-	if got := f.call("", "conf"); !strings.Contains(got, "not found on PATH") {
+	if got := f.call("conf"); !strings.Contains(got, "not found on PATH") {
 		t.Fatal(got)
 	}
 }

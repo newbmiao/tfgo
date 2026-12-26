@@ -2,9 +2,10 @@ package planaudit
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"regexp"
-	"time"
+	"strings"
 
 	"github.com/newbmiao/tfgo/internal/core"
 )
@@ -14,17 +15,11 @@ var auditJSON = regexp.MustCompile(`^[a-f0-9]{12}\.plan\.json$`)
 
 // Rotate only generated audit files. Explicit saved plans and text exports belong to the user.
 func Rotate(a *core.App) error {
-	dir, err := a.Root.Open(Native)
+	files, err := fs.ReadDir(a.FS(), strings.TrimSuffix(Native, "/"))
 	if err != nil {
 		return err
 	}
-	defer dir.Close()
-	files, err := dir.ReadDir(-1)
-	if err != nil {
-		return err
-	}
-	today := a.Now.In(a.Zone)
-	cutoff := time.Date(today.Year(), today.Month(), today.Day()+1-a.RunLog.RetentionDays, 0, 0, 0, 0, a.Zone)
+	cutoff := a.DayStart(1 - a.RunLog.RetentionDays)
 	for _, entry := range files {
 		name := entry.Name()
 		if !entry.Type().IsRegular() || (!auditJSON.MatchString(name) && !ReportName.MatchString(name)) {

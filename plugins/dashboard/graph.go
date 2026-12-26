@@ -1,8 +1,9 @@
 package dashboard
 
 import (
-	"github.com/newbmiao/tfgo/internal/resourcegraph"
 	"strconv"
+
+	"github.com/newbmiao/tfgo/internal/resourcegraph"
 )
 
 type snapshot struct {
@@ -20,6 +21,27 @@ type input struct {
 }
 
 type inventoryData map[string]map[string]*snapshot
+
+// Cached rows must be safe to index before rebuilding the graph.
+func (s *snapshot) valid() bool {
+	if len(s.Inputs) != len(s.Rows) {
+		return false
+	}
+	for i, row := range s.Rows {
+		if len(row) != 8 {
+			return false
+		}
+		if info, _ := row[7].(object); info == nil {
+			return false
+		}
+		for _, j := range s.Inputs[i].Local {
+			if j < 0 || j >= len(s.Rows) {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 // Allocate a disjoint range per state on every render. Only state-local
 // positions and projected IDs survive cache reuse.

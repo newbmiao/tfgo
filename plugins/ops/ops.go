@@ -71,10 +71,11 @@ func Run(a *core.App, args []string, in io.Reader, out io.Writer) error {
 			if err := cat.save(a, cfg.Catalog); err != nil {
 				return err
 			}
-			fmt.Fprintln(out, "refreshed", cfg.Catalog)
+			if _, err := fmt.Fprintln(out, "refreshed", cfg.Catalog); err != nil {
+				return err
+			}
 		}
-		r.list(unique(cat.Commands))
-		return nil
+		return r.list(unique(cat.Commands))
 	case "pick", "-i", "--interactive":
 		return r.menu(unique(cat.Commands))
 	case "search", "find":
@@ -86,35 +87,52 @@ func Run(a *core.App, args []string, in io.Reader, out io.Writer) error {
 			return r.menu(matches)
 		}
 		for i, c := range matches {
-			fmt.Fprintf(out, "%3d. tfgo ops %s\n", i+1, c.label())
+			if _, err := fmt.Fprintf(out, "%3d. tfgo ops %s\n", i+1, c.label()); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
-	grouped := slices.ContainsFunc(cat.Commands, func(c command) bool { return c.group() == name })
-	group := ""
+	return r.route(name, rest)
+}
+
+func (r router) groupCommands(group string) []command {
+	var cmds []command
+	for _, c := range r.Commands {
+		if c.group() == group {
+			cmds = append(cmds, c)
+		}
+	}
+	return cmds
+}
+
+func (r router) route(name string, rest []string) error {
+	commands := r.groupCommands(name)
+	grouped := len(commands) > 0
 	if grouped {
-		group = name
 		if len(rest) == 0 {
-			return r.help(group)
+			return r.list(commands)
 		}
 		name, rest = rest[0], rest[1:]
 		if len(rest) > 0 {
-			for _, c := range cat.Commands {
-				if c.group() == group && c.Sub == name && c.Name == rest[0] {
+			for _, c := range commands {
+				if c.Sub == name && c.Name == rest[0] {
 					return r.execute(c, rest[1:], false)
 				}
 			}
 		}
 		if name == "-h" || name == "--help" {
-			return r.help(group)
+			return r.list(commands)
 		}
+	} else {
+		commands = r.Commands
 	}
 	var matches []command
-	for _, c := range cat.Commands {
-		if c.Name != name || group != "" && c.group() != group {
+	for _, c := range commands {
+		if c.Name != name {
 			continue
 		}
-		if group != "" && c.Sub == "" {
+		if grouped && c.Sub == "" {
 			return r.execute(c, rest, false)
 		}
 		matches = append(matches, c)
@@ -123,16 +141,18 @@ func Run(a *core.App, args []string, in io.Reader, out io.Writer) error {
 		return r.execute(matches[0], rest, false)
 	}
 	if len(matches) > 1 {
-		r.list(matches)
+		if err := r.list(matches); err != nil {
+			return err
+		}
 		return fmt.Errorf("ambiguous command %q, specify the full route", name)
 	}
-	if name == "help" && group != "" {
-		return r.help(group)
+	if name == "help" && grouped {
+		return r.list(commands)
 	}
 	return fmt.Errorf("unknown OPS command %q. Try tfgo ops search %s", name, name)
 }
 
-func (r router) list(cmds []command) {
+func (r router) list(cmds []command) error {
 	g, n := 0, 0
 	for _, c := range cmds {
 		g = max(g, len(c.group()))
@@ -141,41 +161,38 @@ func (r router) list(cmds []command) {
 	if len(cmds) == 0 {
 		g, n = 5, 7
 	}
-	row := func(group, name, p string) { fmt.Fprintf(r.out, "%-*s  %-*s  %s\n", g, group, n, name, p) }
+	w := bufio.NewWriter(r.out)
+	row := func(group, name, p string) { _, _ = fmt.Fprintf(w, "%-*s  %-*s  %s\n", g, group, n, name, p) }
 	row("GROUP", "COMMAND", "PATH")
 	row(strings.Repeat("-", g), strings.Repeat("-", n), "----")
 	for _, c := range cmds {
 		row(c.group(), c.Name, c.Path)
 	}
+	return w.Flush()
 }
 func (r router) help(group string) error {
 	if group == "root" {
 		group = "misc"
 	}
 	if group != "" {
-		var cmds []command
-		for _, c := range r.catalog.Commands {
-			if c.group() == group {
-				cmds = append(cmds, c)
-			}
-		}
+		cmds := r.groupCommands(group)
 		if len(cmds) == 0 {
 			return fmt.Errorf("no commands in group %q", group)
 		}
-		r.list(cmds)
-		return nil
+		return r.list(cmds)
 	}
-	fmt.Fprintln(r.out, "Usage: tfgo ops [GROUP [SUBGROUP] COMMAND [args...]]\n       tfgo ops list [--refresh] | search [QUERY] | pick | help [GROUP] | logs [ops|tf] [QUERY] [-d DAYS]")
+	lines := []string{"Usage: tfgo ops [GROUP [SUBGROUP] COMMAND [args...]]\n       tfgo ops list [--refresh] | search [QUERY] | pick | help [GROUP] | logs [ops|tf] [QUERY] [-d DAYS]"}
 	var groups []string
-	for _, c := range r.catalog.Commands {
+	for _, c := range r.Commands {
 		groups = append(groups, c.group())
 	}
 	slices.Sort(groups)
-	fmt.Fprintln(r.out, "Groups:", strings.Join(slices.Compact(groups), ", "))
+	lines = append(lines, "Groups: "+strings.Join(slices.Compact(groups), ", "))
 	for _, example := range r.Examples {
-		fmt.Fprintln(r.out, "  tfgo ops"+example)
+		lines = append(lines, "  tfgo ops"+example)
 	}
-	return nil
+	_, err := fmt.Fprintln(r.out, strings.Join(lines, "\n"))
+	return err
 }
 func unique(cmds []command) []command {
 	seen := map[string]bool{}
@@ -190,7 +207,7 @@ func unique(cmds []command) []command {
 }
 
 func (r router) search(q string) []command {
-	cmds := unique(r.catalog.Commands)
+	cmds := unique(r.Commands)
 	if q == "" {
 		return cmds
 	}
@@ -248,7 +265,7 @@ func (r router) execute(c command, args []string, menu bool) error {
 	var cmd *exec.Cmd
 	if name, ok := strings.CutPrefix(c.Path, pluginPrefix); ok {
 		var err error
-		cmd, err = r.App.PluginCommand(name, args)
+		cmd, err = r.PluginCommand(name, args)
 		if err != nil {
 			return err
 		}
@@ -257,13 +274,13 @@ func (r router) execute(c command, args []string, menu bool) error {
 		if strings.HasSuffix(c.Path, ".py") {
 			interpreter = "python3"
 			if p := r.Python[c.Group]; p != "" {
-				if info, err := os.Stat(filepath.Join(r.App.Name(), p)); err == nil && info.Mode().IsRegular() {
-					interpreter = filepath.Join(r.App.Name(), p)
+				if info, err := os.Stat(filepath.Join(r.Name(), p)); err == nil && info.Mode().IsRegular() {
+					interpreter = filepath.Join(r.Name(), p)
 				}
 			}
 		}
-		cmd = exec.Command(interpreter, append([]string{filepath.Join(r.App.Name(), c.Path)}, args...)...)
-		cmd.Dir = r.App.Name()
+		cmd = exec.Command(interpreter, append([]string{filepath.Join(r.Name(), c.Path)}, args...)...)
+		cmd.Dir = r.Name()
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = r.in, r.out, os.Stderr
 	start := time.Now()

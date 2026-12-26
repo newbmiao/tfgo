@@ -39,6 +39,8 @@ type Config struct {
 	Commands map[string]string `json:"-"`
 }
 
+func (c *Config) ProjectProfile() bool { return c.Workspace.Profile == "project" }
+
 type App struct {
 	*os.Root
 	Config
@@ -48,6 +50,16 @@ type App struct {
 }
 
 var ErrNoProject = errors.New("no TFGo project found; specify --root DIR or set a default with tfgo use DIR")
+
+// DayStart returns midnight relative to today in the checkout time zone.
+func (a *App) DayStart(offset int) time.Time {
+	now := a.Now.In(a.Zone)
+	return time.Date(now.Year(), now.Month(), now.Day()+offset, 0, 0, 0, 0, a.Zone)
+}
+
+func (c *Config) ValidDays(days int) bool {
+	return days >= 1 && days <= c.RunLog.RetentionDays
+}
 
 func FindRoot() (string, error) {
 	dir, err := os.Getwd()
@@ -92,17 +104,12 @@ func Open(root string) (*App, error) {
 	a.RunLog.Enabled = true
 	a.RunLog.RetentionDays = 7
 	a.PlanAudit.SaveJSON = true
-	spec, err := configSchema()
-	if err != nil {
-		r.Close()
-		return nil, err
-	}
-	if err = a.LoadYAML("tf/customize/config.yaml", spec, &a.Config); err != nil && !errors.Is(err, os.ErrNotExist) {
-		r.Close()
+	if err = a.LoadYAML("tf/customize/config.yaml", configSchema, &a.Config); err != nil && !errors.Is(err, os.ErrNotExist) {
+		_ = r.Close()
 		return nil, fmt.Errorf("config.yaml: %w", err)
 	}
 	if err = a.validate(); err != nil {
-		r.Close()
+		_ = r.Close()
 		return nil, err
 	}
 	a.Zone = time.FixedZone("local", a.RunLog.UTCOffsetMinutes*60)
@@ -111,7 +118,7 @@ func Open(root string) (*App, error) {
 }
 
 func (a *App) validate() error {
-	if a.Workspace.Profile == "project" && len(a.SourcePolicies.All) == 0 {
+	if a.ProjectProfile() && len(a.SourcePolicies.All) == 0 {
 		return errors.New("project profile requires sourcePolicies.all in tf/customize/config.yaml")
 	}
 	a.Commands = make(map[string]string)
@@ -149,7 +156,7 @@ func (a *App) Regular(name string) (*os.File, error) {
 	if !st.Mode().IsRegular() {
 		return nil, errors.New("expected a regular file")
 	}
-	return a.Root.Open(name)
+	return a.Open(name)
 }
 
 var PlanID = regexp.MustCompile("^[a-f0-9]{12}$")
@@ -168,23 +175,6 @@ func Address(raw string) string {
 }
 
 const RuntimeDir = "tf/tmp"
-
-// Never rotate or write through a redirected output directory.
-func (a *App) Prepare(dir string) error {
-	for _, path := range []string{"tf", RuntimeDir, RuntimeDir + "/" + dir} {
-		st, err := a.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			if err = a.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-				return err
-			}
-			st, err = a.Lstat(path)
-		}
-		if err != nil || !st.IsDir() {
-			return fmt.Errorf("unsafe directory %s", path)
-		}
-	}
-	return nil
-}
 
 // PluginCommand resolves only commands registered by this checkout.
 func (a *App) PluginCommand(name string, args []string) (*exec.Cmd, error) {

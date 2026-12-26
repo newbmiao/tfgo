@@ -69,36 +69,39 @@ func (data *Document) hints() func(string, *card) {
 			if !strings.HasSuffix(key, "_id") && !strings.HasSuffix(key, "_ids") {
 				continue
 			}
-			index := suffix
 			if key != f.Name && slices.ContainsFunc(c.Fields, func(other field) bool { return other.Name != f.Name && strings.HasPrefix(other.Name, key+"[") }) {
 				continue
 			}
-			refs := cfg.Expressions[key].References
-			if slices.Contains(refs, "each.value.id") {
-				refs = cfg.Each.References
-			} else if !slices.Contains(refs, "each.key") {
-				index = ""
-			}
-			var target string
-			for _, ref := range refs {
-				if ref == "each.key" {
-					continue
-				}
-				ref = strings.TrimSuffix(ref, ".id")
-				if index != "" && !strings.Contains(ref, "[") {
-					ref += "[" + index
-				}
-				if target != "" && ref != target {
-					target = ""
-					break
-				}
-				target = ref
-			}
+			target := cfg.idTarget(key, suffix)
 			if name := names[target]; name != "" {
 				c.Fields[i].After = name + " (ID known after apply)"
 			}
 		}
 	}
+}
+
+func (cfg resourceConfig) idTarget(key, index string) string {
+	refs := cfg.Expressions[key].References
+	if slices.Contains(refs, "each.value.id") {
+		refs = cfg.Each.References
+	} else if !slices.Contains(refs, "each.key") {
+		index = ""
+	}
+	var target string
+	for _, ref := range refs {
+		if ref == "each.key" {
+			continue
+		}
+		ref = strings.TrimSuffix(ref, ".id")
+		if index != "" && !strings.Contains(ref, "[") {
+			ref += "[" + index
+		}
+		if target != "" && ref != target {
+			return ""
+		}
+		target = ref
+	}
+	return target
 }
 
 func masked(v any) bool {

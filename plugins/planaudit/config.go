@@ -2,10 +2,10 @@ package planaudit
 
 import (
 	"fmt"
-	"github.com/newbmiao/tfgo/internal/core"
-	"io"
 	"os"
 	"slices"
+
+	"github.com/newbmiao/tfgo/internal/core"
 )
 
 type comparisons map[string]struct{ Fields []string }
@@ -13,23 +13,11 @@ type comparisons map[string]struct{ Fields []string }
 const reviewFile = "tf/customize/review.yaml"
 
 func (data *Document) LoadReviewConfig(root *os.Root) error {
-	f, err := root.Open(reviewFile)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return data.readReviewConfig(f)
-}
-
-func (data *Document) readReviewConfig(r io.Reader) error {
 	var cfg struct {
 		Comparisons map[string]comparisons
 	}
-	if err := core.DecodeSettings(r, &cfg); err != nil {
-		return fmt.Errorf("%s: %w", reviewFile, err)
+	if err := core.LoadOptionalSettings(root, reviewFile, &cfg); err != nil {
+		return err
 	}
 	for kind, lists := range cfg.Comparisons {
 		if kind == "" || len(lists) == 0 {

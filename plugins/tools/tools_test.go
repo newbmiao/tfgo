@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -8,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/newbmiao/tfgo/internal/core"
+	"github.com/newbmiao/tfgo/internal/testutil"
 )
 
 // Only fixture executables are reachable, including on machines with real providers.
@@ -21,12 +22,7 @@ func fixture(t *testing.T) (tools, func(string, string), func() string) {
 	put := func(name, data string) {
 		t.Helper()
 		p := filepath.Join(root, name)
-		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(data), 0700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Write(t, p, data, 0700)
 	}
 	put("tf/customize/.tflint.hcl", "")
 	for _, kind := range []string{"policies", "advisories"} {
@@ -49,20 +45,12 @@ case "${0##*/}:$1" in
 esac
 `)
 	}
-	a, err := core.Open(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { a.Close() })
+	a := testutil.Open(t, root)
 	a.Workspace.Profile = "project"
 	a.Workspace.EnvironmentOrder = []string{"test", "prod"}
 	a.Workspace.LintTestStack = "demo"
 	return tools{a, io.Discard, root}, put, func() string {
-		b, err := os.ReadFile(filepath.Join(root, "trace"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(b)
+		return testutil.Read(t, filepath.Join(root, "trace"))
 	}
 }
 
@@ -94,14 +82,10 @@ func TestLintProject(t *testing.T) {
 func TestInstallProject(t *testing.T) {
 	x, _, trace := fixture(t)
 	for _, name := range []string{"checkov", "fzf", "go", "tflint"} {
-		if err := os.Remove(filepath.Join(x.dir, "bin", name)); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Must(t, os.Remove(filepath.Join(x.dir, "bin", name)))
 	}
 	for range 2 {
-		if err := x.install(nil); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Must(t, x.install(nil))
 	}
 	log := trace()
 	if strings.Contains(log, "tfenv use") {
@@ -124,9 +108,7 @@ func TestInstallModes(t *testing.T) {
 		t.Fatal("unknown mode")
 	}
 	for _, mode := range []string{"hooks", "conftest"} {
-		if err := x.install([]string{mode}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Must(t, x.install([]string{mode}))
 	}
 	log := trace()
 	if strings.Contains(log, "tfenv") || strings.Contains(log, "brew") || !strings.Contains(log, "pre-commit install --hook-type pre-commit --hook-type pre-push --hook-type commit-msg") || !strings.Contains(log, "pre-commit install-hooks") {
@@ -139,9 +121,7 @@ func TestSharedDataDir(t *testing.T) {
 	t.Setenv("TF_DATA_DIR", filepath.Join(x.dir, "data"))
 	put("base/first/main.tf", "")
 	put("base/second/main.tf", "")
-	if err := x.lint([]string{"base/second/main.tf", "base/first/main.tf"}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Must(t, x.lint([]string{"base/second/main.tf", "base/first/main.tf"}))
 	log := trace()
 	end := strings.LastIndex(log, "first tflint")
 	if end < 0 || strings.Index(log, "second terraform init") < end {
@@ -149,11 +129,20 @@ func TestSharedDataDir(t *testing.T) {
 	}
 }
 
+func TestToolOutputFailure(t *testing.T) {
+	x, put, _ := fixture(t)
+	put("base/demo/main.tf", "")
+	writer := testutil.FailMessage("")
+	for _, args := range [][]string{{"lint", "base/demo/main.tf"}, {"install", "--help"}, {"tfsec", "--help"}} {
+		if err := Run(x.App, args[0], args[1:], writer); !errors.Is(err, io.ErrClosedPipe) {
+			t.Errorf("%v: expected output error, got %v", args, err)
+		}
+	}
+}
+
 func TestInstallFailure(t *testing.T) {
 	x, put, trace := fixture(t)
-	if err := os.Remove(filepath.Join(x.dir, "bin/conftest")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Must(t, os.Remove(filepath.Join(x.dir, "bin/conftest")))
 	put("bin/brew", "#!/bin/sh\necho brew >> \"$TRACE\"\n")
 	if err := x.install(nil); err == nil || !strings.Contains(err.Error(), "conftest") || trace() != "brew\n" {
 		t.Fatalf("expected missing executable: %v", err)
@@ -175,9 +164,7 @@ func TestPortableInstall(t *testing.T) {
 	x, _, trace := fixture(t)
 	x.Workspace.Profile = "portable"
 	for _, name := range []string{"go", "checkov", "fzf"} {
-		if err := os.Remove(filepath.Join(x.dir, "bin", name)); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Must(t, os.Remove(filepath.Join(x.dir, "bin", name)))
 	}
 	if err := x.install(nil); err != nil || strings.Contains(trace(), "brew") {
 		t.Fatalf("unexpected project tools: %v", err)
@@ -187,17 +174,13 @@ func TestPortableInstall(t *testing.T) {
 func TestTemplateLint(t *testing.T) {
 	x, put, trace := fixture(t)
 	x.Workspace.Profile = "portable"
-	if err := os.RemoveAll(filepath.Join(x.dir, "tf/customize")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Must(t, os.RemoveAll(filepath.Join(x.dir, "tf/customize")))
 	put("tf/.tflint.hcl", "")
 	put("tf/.tflint.d/policies/example.rego", "")
 	put("infra/app/config/staging/environment.auto.tfvars", "")
 	put("infra/app/config/staging/workloads.auto.tfvars", "")
 	put("infra/app/config/prod/environment.auto.tfvars", "")
-	if err := x.lint([]string{"infra/app/config/staging/environment.auto.tfvars", "infra/app/main.tf"}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Must(t, x.lint([]string{"infra/app/config/staging/environment.auto.tfvars", "infra/app/main.tf"}))
 	log := trace()
 	if strings.Count(log, "app terraform init") != 1 || strings.Count(log, "app tflint") != 2 || strings.Contains(log, "validate") || !strings.Contains(log, "--var-file=config/staging/environment.auto.tfvars --var-file=config/staging/workloads.auto.tfvars") || !strings.Contains(log, "--var-file=config/prod/environment.auto.tfvars") || !strings.Contains(log, "base/demo policies 1") {
 		t.Fatal(log)

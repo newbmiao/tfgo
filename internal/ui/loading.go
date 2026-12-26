@@ -32,7 +32,7 @@ func Loading(out io.Writer) (io.Writer, func()) {
 			case now := <-ticker.C:
 				s.mu.Lock()
 				if !s.partial {
-					fmt.Fprintf(out, "\r%c Loading… %.1fs", "|/-\\"[i%4], now.Sub(start).Seconds())
+					_, _ = fmt.Fprintf(out, "\r%c Loading… %.1fs", "|/-\\"[i%4], now.Sub(start).Seconds())
 					s.shown = true
 				}
 				s.mu.Unlock()
@@ -50,7 +50,7 @@ type statusLine struct {
 
 func (s *statusLine) clear() {
 	if s.shown {
-		fmt.Fprint(s.out, "\r\033[K")
+		_, _ = fmt.Fprint(s.out, "\r\033[K")
 		s.shown = false
 	}
 }

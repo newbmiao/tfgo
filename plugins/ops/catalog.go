@@ -2,11 +2,13 @@
 package ops
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
-	"os"
+	"maps"
 	"path"
 	"path/filepath"
 	"slices"
@@ -62,11 +64,7 @@ type catalog struct {
 
 func settings(a *core.App) (config, error) {
 	cfg := config{Exclude: []string{"common.py", "lib.sh"}, Catalog: ".cache/ops-catalog.json"}
-	spec, err := core.OpsSchema()
-	if err != nil {
-		return cfg, err
-	}
-	err = a.LoadYAML("tf/customize/ops.yaml", spec, &cfg)
+	err := a.LoadYAML("tf/customize/ops.yaml", core.OpsSchema, &cfg)
 	if errors.Is(err, fs.ErrNotExist) {
 		return cfg, nil
 	}
@@ -93,11 +91,41 @@ func settings(a *core.App) (config, error) {
 	return cfg, nil
 }
 
-func discover(a *core.App, cfg config) (catalog, error) {
-	cat := catalog{Version: 2, Commands: []command{}}
-	type key struct{ group, sub, name string }
-	found := map[key]command{}
-	err := fs.WalkDir(a.FS(), "scripts", func(p string, d fs.DirEntry, err error) error {
+func hasShebang(a *core.App, path string) (bool, error) {
+	f, err := a.Regular(path)
+	if err != nil {
+		return false, err
+	}
+	defer core.CloseReader(f)
+	var head [2]byte
+	_, err = io.ReadFull(f, head[:])
+	if err == io.EOF || err == io.ErrUnexpectedEOF {
+		return false, nil
+	}
+	return string(head[:]) == "#!", err
+}
+
+func scriptCommand(p string, parts []string, ext string) command {
+	c := command{Group: "_root", Name: strings.TrimSuffix(path.Base(p), ext), Path: p}
+	if len(parts) > 1 {
+		c.Group = parts[0]
+	}
+	if len(parts) == 3 {
+		c.Sub = parts[1]
+	}
+	for _, prefix := range []string{c.Group + "-", strings.ReplaceAll(c.Group, "-", "_") + "-"} {
+		if name, ok := strings.CutPrefix(c.Name, prefix); ok && name != "" {
+			c.Name = name
+			break
+		}
+	}
+	return c
+}
+
+type routeKey struct{ group, sub, name string }
+
+func (cat *catalog) scanScripts(a *core.App, cfg config, found map[routeKey]command) error {
+	return fs.WalkDir(a.FS(), "scripts", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if p == "scripts" && errors.Is(err, fs.ErrNotExist) {
 				return nil
@@ -126,36 +154,23 @@ func discover(a *core.App, cfg config) (catalog, error) {
 				return nil
 			}
 		}
-		f, err := a.Regular(p)
-		if err != nil {
+		ok, err := hasShebang(a, p)
+		if err != nil || !ok {
 			return err
 		}
-		var head [2]byte
-		n, _ := f.Read(head[:])
-		f.Close()
-		if n != 2 || string(head[:]) != "#!" {
-			return nil
-		}
-		c := command{Group: "_root", Name: strings.TrimSuffix(d.Name(), ext), Path: p}
-		if len(parts) > 1 {
-			c.Group = parts[0]
-		}
-		if len(parts) == 3 {
-			c.Sub = parts[1]
-		}
-		for _, prefix := range []string{c.Group + "-", strings.ReplaceAll(c.Group, "-", "_") + "-"} {
-			if name, ok := strings.CutPrefix(c.Name, prefix); ok && name != "" {
-				c.Name = name
-				break
-			}
-		}
-		k := key{c.Group, c.Sub, c.Name}
+		c := scriptCommand(p, parts, ext)
+		k := routeKey{c.Group, c.Sub, c.Name}
 		if old, ok := found[k]; !ok || ext == ".sh" && strings.TrimSuffix(old.Path, ".py") == strings.TrimSuffix(p, ext) {
 			found[k] = c
 		}
 		return nil
 	})
-	if err != nil {
+}
+
+func discover(a *core.App, cfg config) (catalog, error) {
+	cat := catalog{Version: 2, Commands: []command{}}
+	found := map[routeKey]command{}
+	if err := cat.scanScripts(a, cfg, found); err != nil {
 		return cat, err
 	}
 	if st, e := a.Lstat("tf/customize/ops.yaml"); e == nil {
@@ -172,22 +187,17 @@ func discover(a *core.App, cfg config) (catalog, error) {
 		}
 		cat.Count++
 		parts := strings.Fields(name)
-		found[key{parts[0], "", parts[1]}] = command{Group: parts[0], Name: parts[1], Path: p}
+		found[routeKey{parts[0], "", parts[1]}] = command{Group: parts[0], Name: parts[1], Path: p}
 	}
-	for _, c := range found {
-		cat.Commands = append(cat.Commands, c)
-	}
+	cat.Commands = slices.AppendSeq(cat.Commands, maps.Values(found))
 	slices.SortFunc(cat.Commands, func(a, b command) int {
-		if a.Group != b.Group {
-			return strings.Compare(a.Group, b.Group)
-		}
-		return strings.Compare(a.Path, b.Path)
+		return cmp.Or(strings.Compare(a.Group, b.Group), strings.Compare(a.Path, b.Path))
 	})
 	return cat, nil
 }
 
-func (c catalog) save(a *core.App, p string) error {
-	b, err := json.MarshalIndent(c, "", "  ")
+func (cat catalog) save(a *core.App, p string) error {
+	b, err := json.MarshalIndent(cat, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -197,13 +207,7 @@ func (c catalog) save(a *core.App, p string) error {
 	if st, e := a.Lstat(p); e == nil && !st.Mode().IsRegular() {
 		return errors.New("invalid OPS catalogue file")
 	}
-	f, err := a.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	_, err = f.Write(append(b, '\n'))
-	return err
+	return a.WriteFile(p, append(b, '\n'), 0600)
 }
 
 func Validate(a *core.App) error { _, err := settings(a); return err }

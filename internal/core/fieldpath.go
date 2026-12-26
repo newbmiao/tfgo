@@ -11,7 +11,7 @@ type FieldPath []any
 
 func (p *FieldPath) UnmarshalText(text []byte) error {
 	var path FieldPath
-	for _, part := range strings.Split(string(text), ".") {
+	for part := range strings.SplitSeq(string(text), ".") {
 		if strings.TrimSpace(part) == "" {
 			return fmt.Errorf("empty field path component in %q", text)
 		}

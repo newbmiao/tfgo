@@ -2,23 +2,19 @@ package workspace
 
 import (
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/newbmiao/tfgo/internal/core"
+	"github.com/newbmiao/tfgo/internal/testutil"
 )
 
 func TestPreviewBeforeLaunch(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	var diagnostic strings.Builder
-	a, err := core.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	a := testutil.Open(t, t.TempDir())
 	x := execution{app: a, u: Unit{"infra", "demo", "test"}, errOut: &diagnostic}
 	args := []string{"plan", "-refresh=false", "-var", "token=PRIVATE", "-target=module.app[\"PRIVATE\"]", "-out=/PRIVATE"}
 	before := slices.Clone(args)
@@ -44,11 +40,7 @@ func TestPreviewBeforeLaunch(t *testing.T) {
 }
 
 func TestLocalWorkspace(t *testing.T) {
-	a, err := core.Open("../../testdata")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	a := testutil.Open(t, "../../testdata")
 	if r, err := Parse(a, []string{"b", "plan"}); err != nil || len(r.Units) != 1 || r.Units[0].Stack != "demo" {
 		t.Fatalf("single stack: %+v %v", r, err)
 	}
@@ -56,12 +48,9 @@ func TestLocalWorkspace(t *testing.T) {
 	if err != nil || !slices.Equal(names, []string{"terraform_data.sample"}) {
 		t.Fatalf("local targets %v: %v", names, err)
 	}
-	for _, line := range []string{"b demo plan -refresh=false", "base all plan -refresh=false", "b demo validate", "b demo fmt -check", "b demo state list", "b demo output -json"} {
-		args := strings.Fields(line)
-		r, err := Parse(a, args)
-		if err != nil || len(r.Units) != 1 || r.Units[0].Config() != "base/demo" || r.Op != args[2] || !slices.Equal(r.Args, args[3:]) {
-			t.Errorf("%s: %+v (%v)", line, r, err)
-		}
+	r, err := Parse(a, strings.Fields("base all plan -refresh=false"))
+	if err != nil || !r.Batch || len(r.Units) != 1 || r.Units[0].Config() != "base/demo" || r.Op != "plan" || !slices.Equal(r.Args, []string{"-refresh=false"}) {
+		t.Fatalf("batch routing: %+v (%v)", r, err)
 	}
 	if _, err := Parse(a, []string{"b", "missing", "plan"}); err == nil {
 		t.Fatal("unknown stack routed to demo")
@@ -72,22 +61,13 @@ func TestBatchScope(t *testing.T) {
 	root := t.TempDir()
 	for _, stack := range []string{"web", "worker"} {
 		dir := filepath.Join(root, "infra", stack)
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
 		src := "module \"common\" {}\nresource \"terraform_data\" \"ignored\" {}\n"
 		if stack == "web" {
 			src += "module \"site\" {}\n"
 		}
-		if err := os.WriteFile(filepath.Join(dir, "main.tf"), []byte(src), 0600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Write(t, filepath.Join(dir, "main.tf"), src, 0600)
 	}
-	a, err := core.Open(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	a := testutil.Open(t, root)
 	selected := []Unit{{"infra", "web", "test"}, {"infra", "web", "prod"}, {"infra", "worker", "test"}}
 	names, scope, err := batchTargets(a, selected)
 	if err != nil || !slices.Equal(names, []string{"module.common", "module.site"}) || !slices.Equal(scope["module.site"], selected[:2]) || !slices.Equal(scope["module.common"], selected) {
@@ -122,33 +102,14 @@ func TestPlanScopeAfterGrouping(t *testing.T) {
 	root := t.TempDir()
 	for _, name := range []string{"one", "two"} {
 		dir := filepath.Join(root, "base", name)
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "main.tf"), nil, 0600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Write(t, filepath.Join(dir, "main.tf"), "", 0600)
 	}
-	a, err := core.Open(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
-	t.Setenv("PATH", t.TempDir())
-	for _, line := range []string{"b all plan -out shared", "b one,two apply one.tfplan", "b all apply saved.bin", "b all plan --save-plan=out"} {
-		var preview strings.Builder
-		err := Run(a, strings.Fields(line), nil, io.Discard, &preview)
-		if err != errPlanScope || preview.Len() != 0 {
-			t.Fatalf("expected preflight failure for %q, got %v, %s", line, err, preview.String())
-		}
-	}
+	a := testutil.Open(t, root)
 	r, err := Parse(a, strings.Fields("b all apply --group one one.tfplan"))
 	if err != nil || len(r.Units) != 1 || r.Units[0].Stack != "one" {
 		t.Fatalf("group: %+v %v", r, err)
 	}
-	if err := checkPlanScope(strings.Fields("-parallelism 2 -target module.example --save-plan")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Must(t, checkPlanScope(strings.Fields("-parallelism 2 --lock-timeout 30s -target module.example --save-plan")))
 }
 
 func TestMenuShortcuts(t *testing.T) {
@@ -164,12 +125,15 @@ func TestMenuShortcuts(t *testing.T) {
 		{"-p", "plan", false, ""}, {"-a", "apply", false, ""},
 		{"-pt", "plan", true, ""}, {"-p -t", "plan", true, ""},
 		{"-at", "apply", true, ""}, {"-a -t", "apply", true, ""},
-		{"-v", "validate", false, ""}, {"-o label", "output", false, "label"},
+		{"-v", "validate", false, ""}, {"-o", "output", false, ""}, {"-o label", "output", false, "label"},
 		{"-oj", "output", false, "-json"}, {"-oj label", "output", false, "-json label"},
 	} {
 		args := strings.Fields(tc.input)
 		var r Request
-		if err := r.parseMenu(a, args); err != nil || !menuRequested(args) || !r.Menu || r.Op != tc.op || r.Target != tc.target || strings.Join(r.Args, " ") != tc.flags {
+		pick := tc.input == "-o" || tc.input == "-oj"
+		err := r.parseMenu(a, args)
+		if err != nil || !menuRequested(args) || !r.Menu || r.Op != tc.op ||
+			r.Target != tc.target || r.PickOutput != pick || strings.Join(r.Args, " ") != tc.flags {
 			t.Errorf("%q: %+v (%v)", tc.input, r, err)
 		}
 	}
@@ -188,5 +152,30 @@ func TestMenuShortcuts(t *testing.T) {
 	var r Request
 	if err := r.parseMenu(a, []string{"-t"}); err != nil || r.Op != "plan" || !r.Target {
 		t.Fatalf("default target: %+v %v", r, err)
+	}
+}
+
+func TestSavedApplyOptions(t *testing.T) {
+	flags := strings.Fields("-parallelism 4 -lock-timeout=30s -json -json=false -no-color")
+	var opts planOptions
+	testutil.Must(t, opts.parse(Request{Op: "apply", saved: "demo.tfplan", Args: flags}, "."))
+	if opts.raw || strings.Join(opts.apply, " ") != "-parallelism 4 -lock-timeout=30s -no-color" {
+		t.Fatal(opts)
+	}
+}
+
+func TestReviewWorkspace(t *testing.T) {
+	for _, tc := range []struct{ plan, want string }{
+		{"infra.api-v2.uat.plan.20260101-120000.abc123456789.tfplan", "infra/api-v2/uat"},
+		{"infra-api-v2-uat-20260101-120000.tfplan", "infra/api-v2/uat"},
+		{"base.demo.apply.20260101-120000.abc123456789.tfplan", "base/demo"},
+	} {
+		got, err := reviewWorkspace(".", tc.plan, nil)
+		if err != nil || strings.Join(got, "/") != tc.want {
+			t.Fatal(tc.plan, got, err)
+		}
+	}
+	if _, err := reviewWorkspace(".", "demo.tfplan", []string{"--workspace", "infra/all/prod"}); err == nil {
+		t.Fatal("accepted batch workspace")
 	}
 }

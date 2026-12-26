@@ -2,214 +2,220 @@ package workspace
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
+	"github.com/newbmiao/tfgo/internal/core"
 	"github.com/newbmiao/tfgo/internal/ui"
 	"github.com/newbmiao/tfgo/plugins/applyaudit"
 	"github.com/newbmiao/tfgo/plugins/planaudit"
 )
 
-func digest(path string) ([32]byte, error) {
+func digest(path string) ([sha256.Size]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return [32]byte{}, err
+		return [sha256.Size]byte{}, err
 	}
-	defer f.Close()
+	defer core.CloseReader(f)
 	h := sha256.New()
 	if _, err = io.Copy(h, f); err != nil {
-		return [32]byte{}, err
+		return [sha256.Size]byte{}, err
 	}
-	return [32]byte(h.Sum(nil)), nil
+	return [sha256.Size]byte(h.Sum(nil)), nil
 }
 
-// Saved plans have fixed scope. Reject planning options before init.
-func validateSavedApply(flags []string) error {
-	for i := 0; i < len(flags); i++ {
-		key, _, inline := strings.Cut(flags[i], "=")
-		if strings.HasPrefix(key, "--") {
-			key = key[1:]
-		}
-		switch key {
-		case "-parallelism", "-lock-timeout":
-			if !inline {
-				i++
-				if i >= len(flags) || strings.HasPrefix(flags[i], "-") {
-					return errors.New("missing saved plan flag value")
-				}
-			}
-		case "-json", "-no-color", "-input", "-lock", "-compact-warnings":
-		default:
-			return errors.New("saved plans have fixed scope; remove unsupported options or create a new plan")
-		}
-	}
-	return nil
-}
-
-func (x *execution) plan(op string, flags []string, saved string) error {
+func (x *execution) plan(r Request, opts planOptions) (string, error) {
 	policies, err := filepath.Glob(filepath.Join(x.dir, "policies", "*.rego"))
 	if err != nil {
-		return err
+		return "", err
 	}
 	gated := len(policies) > 0 && x.env["TF_CONFTEST_AUTO"] != "0"
-	if err = x.app.Prepare("plans"); err != nil {
-		return err
+	if err := x.app.Prepare("plans"); err != nil {
+		return "", err
 	}
-	root := filepath.Join(x.app.Name(), planaudit.Native)
+	temporary := opts.output == "" && !opts.export
+	if r.saved == "" && temporary && !x.app.PlanAudit.SaveJSON && !gated {
+		return x.nativePlan(r, opts.detailed)
+	}
 	id := planaudit.ID()
-	stem := fmt.Sprintf("%s.%s.%s.%s", x.u.Label(), op, time.Now().In(x.app.Zone).Format("20060102-150405"), id)
-	prefix := filepath.Join(root, stem)
-	var output string
-	var args, applyFlags []string
-	explicit := false
-	detailed := slices.Contains(flags, "-detailed-exitcode")
-	if saved != "" {
-		applyFlags = flags
-		flags = nil
-	}
-	for i := 0; i < len(flags); i++ {
-		f := flags[i]
-		key, value, eq := strings.Cut(f, "=")
-		switch key {
-		case "-detailed-exitcode", "--detailed-exitcode":
-			if !eq {
-				continue
-			} // Added once at the end of the internal plan command.
-		case "--save-plan", "-out":
-			if output != "" || saved != "" || key == "-out" && op != "plan" {
-				return errors.New("conflicting plan outputs")
-			}
-			if key == "-out" && !eq {
-				i++
-				if i >= len(flags) {
-					return errors.New("missing -out path")
-				}
-				value = flags[i]
-			} else if key == "--save-plan" && !eq {
-				value = prefix + ".tfplan"
-			}
-			if value == "" {
-				return errors.New("empty plan path")
-			}
-			if key == "-out" && !filepath.IsAbs(value) {
-				value = filepath.Join(x.dir, value)
-			}
-			output, err = filepath.Abs(value)
-			if err != nil {
-				return err
-			}
-			explicit = key == "--save-plan"
-			continue
-		case "-parallelism", "-lock-timeout":
-			applyFlags = append(applyFlags, f)
-			if !eq {
-				if i+1 >= len(flags) {
-					return errors.New("missing flag value")
-				}
-				applyFlags = append(applyFlags, flags[i+1])
-			}
-		case "-json", "-no-color":
-			applyFlags = append(applyFlags, f)
-		case "-auto-approve", "--auto-approve":
-			if op == "apply" {
-				continue
-			}
-		}
-		args = append(args, f)
-	}
-	if explicit && detailed {
-		return errors.New("cannot combine --save-plan and -detailed-exitcode")
-	}
-	if saved == "" && output == "" && !x.app.PlanAudit.SaveJSON && !gated {
-		cmd := []string{op, "-compact-warnings"}
-		if op == "plan" {
-			cmd = []string{op, "-input=false", "-compact-warnings"}
-		}
-		// Native interactive apply owns its prompt. Never force a JSON UI here.
-		err = x.tf(x.out, append(cmd, flags...)...)
-		switch {
-		case op == "apply" && err == nil:
-			x.event.Outcome = "APPLIED"
-		case detailed && ExitCode(err) == 2:
-			x.event.Outcome = "CHANGES"
-		case detailed && err == nil:
-			x.event.Outcome = "NO_CHANGE"
-		}
-		return err
-	}
+	stem := fmt.Sprintf("%s.%s.%s.%s", x.u.Label(), r.Op, time.Now().In(x.app.Zone).Format("20060102-150405"), id)
+	prefix := filepath.Join(x.app.Name(), planaudit.Native, stem)
+	path := r.saved
 	var planErr error
-	if saved == "" {
-		if output == "" {
-			output = prefix + ".tfplan"
-			defer os.Remove(output)
-		}
-		f, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if err != nil {
-			return err
-		}
-		f.Close()
-		cmd := []string{"plan", "-input=false", "-compact-warnings", "-out=" + output}
-		if explicit {
-			cmd = append(cmd, "-no-color")
-		}
-		dest := x.out
-		if explicit {
-			report, err := os.OpenFile(strings.TrimSuffix(output, ".tfplan")+".txt", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-			if err != nil {
-				return err
-			}
-			defer report.Close()
-			dest = io.MultiWriter(report, x.out)
-		}
-		cmd = append(cmd, args...)
-		planErr = x.tf(dest, append(cmd, "-detailed-exitcode")...)
+	if path == "" {
+		path = cmp.Or(opts.output, prefix+".tfplan")
+		planErr = x.createPlan(path, opts)
 		if planErr != nil && ExitCode(planErr) != 2 {
-			return planErr
+			return "", planErr
 		}
-		saved = output
-		if output != prefix+".tfplan" || explicit {
-			fmt.Fprintln(x.errOut, "Saved plan file:", saved)
+		if temporary {
+			defer x.removePlanFile(path)
+		} else {
+			diagnostic(x.errOut, "Saved plan file:", path)
 		}
 		if planErr == nil {
-			x.event.Outcome = "NO_CHANGE"
-			return nil
+			return noChange, nil
 		}
 	}
-	before, err := digest(saved)
+	// Only apply needs to compare the artifact before and after review.
+	var before [sha256.Size]byte
+	if r.Op == "apply" {
+		before, err = digest(path)
+		if err != nil {
+			return "", err
+		}
+	}
+	plan, err := x.reviewPlan(path, prefix, id, gated)
+	if err != nil {
+		return "", err
+	}
+	if r.Op == "plan" {
+		if opts.detailed {
+			return changesFound, planErr
+		}
+		return changesFound, nil
+	}
+	return x.applyReviewed(path, before, plan, opts, r.saved == "")
+}
+
+// Reviewed applies always use JSON internally, even with -json=false.
+func (x *execution) applyReviewed(path string, before [sha256.Size]byte, plan *planaudit.Document, opts planOptions, prompt bool) (string, error) {
+	if prompt {
+		switch x.confirmPlan() {
+		case ui.Skip:
+			return "SKIPPED", nil
+		case ui.Cancel:
+			return "", errInterrupted
+		}
+	}
+	after, err := digest(path)
+	if err != nil || before != after {
+		return "", errors.New("saved plan changed during review")
+	}
+	cmd := append([]string{"apply", "-json", "-compact-warnings"}, opts.apply...)
+	stream := applyaudit.New(x.out, opts.raw)
+	err = x.tf(stream, append(cmd, path)...)
+	x.event.Execution = stream.Finish(plan, ExitCode(err))
+	return "", err
+}
+
+func (x *execution) nativePlan(r Request, detailed bool) (string, error) {
+	cmd := []string{r.Op, "-compact-warnings"}
+	if r.Op == "plan" {
+		cmd = []string{r.Op, "-input=false", "-compact-warnings"}
+	}
+	err := x.tf(x.out, append(cmd, r.Args...)...)
+	if detailed && r.Op == "plan" {
+		switch ExitCode(err) {
+		case 0:
+			return noChange, nil
+		case 2:
+			return changesFound, err
+		}
+	}
+	return "", err
+}
+
+// A cleanup failure must not change the outcome of a completed apply.
+func (x *execution) removePlanFile(path string) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		diagnostic(x.errOut, "Warning: could not remove temporary plan file:", err)
+	}
+}
+
+// os/exec reports exit 2 instead of a concurrent stdout copy error.
+type planOutput struct {
+	dst io.Writer
+	err error
+}
+
+func (w *planOutput) Write(p []byte) (int, error) {
+	n, err := w.dst.Write(p)
+	w.err = err
+	return n, err
+}
+
+const createPrivate = os.O_CREATE | os.O_EXCL | os.O_WRONLY
+
+// Reserve a plan or write its audit JSON without replacing an existing file.
+func (x *execution) writePlanFile(path string, data []byte) error {
+	f, err := os.OpenFile(path, createPrivate, 0600)
 	if err != nil {
 		return err
 	}
-	var data bytes.Buffer
-	if err = x.tf(&data, "show", "-json", saved); err != nil {
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Close()); err != nil {
+		x.removePlanFile(path)
+	}
+	return err
+}
+
+// Clean up only artifacts reserved by this invocation. A successful plan
+// transfers ownership to the caller, including a detailed exit code of 2.
+func (x *execution) createPlan(path string, opts planOptions) error {
+	err := x.writePlanFile(path, nil)
+	if err != nil {
 		return err
+	}
+	cmd := []string{"plan", "-input=false", "-compact-warnings", "-out=" + path}
+	var report *os.File
+	var output planOutput
+	dest := x.out
+	if opts.export {
+		report, err = os.OpenFile(strings.TrimSuffix(path, ".tfplan")+".txt", createPrivate, 0600)
+		if err != nil {
+			x.removePlanFile(path)
+			return err
+		}
+		cmd = append(cmd, "-no-color")
+		output.dst = io.MultiWriter(report, x.out)
+		dest = &output
+	}
+	cmd = append(cmd, opts.plan...)
+	err = x.tf(dest, append(cmd, "-detailed-exitcode")...)
+	success := err == nil || ExitCode(err) == 2
+	if report != nil {
+		if writeErr := errors.Join(output.err, report.Close()); success && writeErr != nil {
+			err = fmt.Errorf("write plan output: %w", writeErr)
+			success = false
+		}
+	}
+	if !success {
+		x.removePlanFile(path)
+		if report != nil {
+			x.removePlanFile(report.Name())
+		}
+	}
+	return err
+}
+
+func (x *execution) reviewPlan(saved, prefix, id string, gated bool) (*planaudit.Document, error) {
+	var data bytes.Buffer
+	if err := x.tf(&data, "show", "-json", saved); err != nil {
+		return nil, err
 	}
 	plan, err := planaudit.Decode(bytes.NewReader(data.Bytes()))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	changes, _, err := plan.Analyze()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	x.event.Changes = &changes
 	if x.app.PlanAudit.SaveJSON {
-		f, err := os.OpenFile(filepath.Join(root, id+".plan.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if err == nil {
-			_, err = f.Write(data.Bytes())
-			closed := f.Close()
-			if err == nil {
-				err = closed
+		path := filepath.Join(filepath.Dir(prefix), id+".plan.json")
+		if err := x.writePlanFile(path, data.Bytes()); err != nil {
+			if _, writeErr := fmt.Fprintln(x.errOut, "Unable to save audit JSON"); writeErr != nil {
+				return nil, fmt.Errorf("write audit warning: %w", writeErr)
 			}
-		}
-		if err != nil {
-			fmt.Fprintln(x.errOut, "Unable to save audit JSON")
 		} else {
 			x.event.PlanID = id
 			x.wroteAudit = true
@@ -217,79 +223,42 @@ func (x *execution) plan(op string, flags []string, saved string) error {
 	}
 	review := prefix + ".review.html"
 	if err = plan.LoadReviewConfig(x.app.Root); err != nil {
-		return err
+		return nil, err
 	}
-	if err = plan.Save(review, id, x.u.Label()); err != nil {
-		return err
+	if err = plan.SaveReviewed(review, id, x.u.Label(), &changes); err != nil {
+		return nil, err
 	}
 	if x.event.PlanID == "" {
 		x.event.ReviewID = id
 	}
 	x.wroteAudit = true
-	fmt.Fprintln(x.errOut, "Plan review:", review)
+	if _, writeErr := fmt.Fprintln(x.errOut, "Plan review:", review); writeErr != nil {
+		return nil, fmt.Errorf("write plan review path: %w", writeErr)
+	}
 	if gated {
 		check := []string{"test", "-p", filepath.Join(x.dir, "policies")}
 		if x.env["TF_CONFTEST_SKIP"] == "1" {
-			fmt.Fprintln(x.errOut, "Warning: policy denials will not block this run")
+			if _, writeErr := fmt.Fprintln(x.errOut, "Warning: policy denials will not block this run"); writeErr != nil {
+				return nil, fmt.Errorf("write policy warning: %w", writeErr)
+			}
 			check = append(check, "--no-fail")
 		}
 		if err := x.tool("conftest", bytes.NewReader(data.Bytes()), x.errOut, append(check, "-")...); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	if op == "plan" {
-		x.event.Outcome = "CHANGES"
-		if detailed {
-			return planErr
-		}
-		return nil
-	}
-	if output != "" {
-		start := time.Now()
-		answer := make(chan ui.Decision, 1)
-		go func() { answer <- ui.Confirm("Apply this saved plan?", x.batch) }()
-		var decision ui.Decision
-		select {
-		case <-x.interrupts:
-			x.wait += time.Since(start)
-			return errInterrupted
-		case decision = <-answer:
-		}
-		x.wait += time.Since(start)
-		switch decision {
-		case ui.Skip:
-			x.event.Outcome = "SKIPPED"
-			return nil
-		case ui.Cancel:
-			x.event.Outcome = "CANCELLED"
-			return errInterrupted
-		}
-	}
-	after, err := digest(saved)
-	if err != nil || before != after {
-		return errors.New("saved plan changed during review")
-	}
-	cmd := append([]string{"apply", "-compact-warnings"}, applyFlags...)
-	if err = x.apply(append(cmd, saved), plan); err != nil {
-		return err
-	}
-	x.event.Outcome = "APPLIED"
-	return nil
+	return plan, nil
 }
 
-// Use Terraform’s JSON UI only for a reviewed saved plan.
-func (x *execution) apply(cmd []string, plan *planaudit.Document) error {
-	if !x.app.RunLog.Enabled {
-		return x.tf(x.out, cmd...)
+func (x *execution) confirmPlan() ui.Decision {
+	start := time.Now()
+	defer func() { x.wait += time.Since(start) }()
+	answer := make(chan ui.Decision, 1)
+	go func() { answer <- ui.Confirm("Apply this saved plan?", x.batch) }()
+	select {
+	case <-x.interrupts:
+		return ui.Cancel
+	case decision := <-answer:
+		return decision
 	}
-	raw := slices.ContainsFunc(cmd, func(arg string) bool {
-		return arg == "-json" || arg == "--json" || arg == "-json=true" || arg == "--json=true"
-	})
-	if !raw {
-		cmd = slices.Insert(cmd, 1, "-json")
-	}
-	stream := applyaudit.New(x.out, raw)
-	err := x.tf(stream, cmd...)
-	x.event.Execution = stream.Finish(plan, ExitCode(err))
-	return err
 }

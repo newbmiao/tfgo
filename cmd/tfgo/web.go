@@ -50,7 +50,7 @@ func site(a *core.App, v view, query string, explorer *dashboard.Explorer) web.S
 }
 
 func showWeb(a *core.App, v view, query, name string, args []string, reviews bool, out io.Writer) error {
-	if v.Days < 1 || v.Days > a.RunLog.RetentionDays {
+	if !a.ValidDays(v.Days) {
 		return fmt.Errorf("days must be 1..%d", a.RunLog.RetentionDays)
 	}
 	explorer := new(dashboard.Explorer)
@@ -66,7 +66,7 @@ func showWeb(a *core.App, v view, query, name string, args []string, reviews boo
 		pages.Filter = func(file string, args []string) (web.Page, error) {
 			filtered := view{Days: a.RunLog.RetentionDays}
 			q, err := filtered.parse(args)
-			if err != nil || filtered.Days < 1 || filtered.Days > a.RunLog.RetentionDays {
+			if err != nil || !a.ValidDays(filtered.Days) {
 				return nil, fmt.Errorf("invalid filters")
 			}
 			return site(a, filtered, q, explorer).Pages[file], nil
@@ -87,7 +87,9 @@ func showWeb(a *core.App, v view, query, name string, args []string, reviews boo
 		if len(params) > 0 {
 			address += "?" + params.Encode()
 		}
-		fmt.Fprintln(out, address)
+		if _, err := fmt.Fprintln(out, address); err != nil {
+			return err
+		}
 		if v.NoOpen {
 			return nil
 		}
@@ -104,8 +106,8 @@ func showWeb(a *core.App, v view, query, name string, args []string, reviews boo
 	if fragment != "" {
 		path += "#" + fragment
 	}
-	fmt.Fprintln(out, path)
-	return nil
+	_, err = fmt.Fprintln(out, path)
+	return err
 }
 
 // Only refresh the default dashboard. Preserve explicitly filtered exports.
@@ -118,7 +120,7 @@ func refreshSnapshots(a *core.App) {
 	}
 	var header [len(defaultSnapshot)]byte
 	_, err = io.ReadFull(f, header[:])
-	f.Close()
+	core.CloseReader(f)
 	if err != nil || string(header[:]) != defaultSnapshot {
 		return
 	}

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
-	"github.com/newbmiao/tfgo/internal/core"
+	"github.com/newbmiao/tfgo/internal/testutil"
 	"github.com/newbmiao/tfgo/plugins/planaudit"
 	"github.com/newbmiao/tfgo/plugins/runlog"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,39 +27,31 @@ func setup(t *testing.T) fixture {
 }
 func (f fixture) put(name, data string) {
 	f.Helper()
-	path := filepath.Join(f.root, name)
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		f.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
-		f.Fatal(err)
-	}
+	testutil.Write(f, filepath.Join(f.root, name), data, 0600)
 }
 func (f fixture) read(name string) string {
 	f.Helper()
-	data, err := os.ReadFile(filepath.Join(f.root, name))
-	if err != nil {
-		f.Fatal(err)
-	}
-	if strings.Contains(string(data), "SENSITIVE") {
-		f.Fatal("private data leaked")
-	}
-	return string(data)
+	return f.checked(testutil.Read(f, filepath.Join(f.root, name)))
 }
-func (f fixture) call(input string, args ...string) string {
+
+func (f fixture) call(args ...string) string {
 	f.Helper()
 	var out strings.Builder
-	if err := run(append([]string{"--root", f.root}, args...), strings.NewReader(input), &out); err != nil {
-		f.Fatal(err)
-	}
-	if strings.Contains(out.String(), "SENSITIVE") {
+	testutil.Must(f, run(append([]string{"--root", f.root}, args...), strings.NewReader(""), &out))
+	return f.checked(out.String())
+}
+
+func (f fixture) checked(text string) string {
+	f.Helper()
+	if strings.Contains(text, "SENSITIVE") {
 		f.Fatal("private data leaked")
 	}
-	return out.String()
+	return text
 }
+
 func (f fixture) fail(args ...string) {
 	f.Helper()
-	if run(append([]string{"--root", f.root}, args...), strings.NewReader(""), &strings.Builder{}) == nil {
+	if run(append([]string{"--root", f.root}, args...), strings.NewReader(""), io.Discard) == nil {
 		f.Fatal("expected failure", args)
 	}
 }
@@ -78,27 +72,26 @@ func TestHistory(t *testing.T) {
 	line := f.now.Format(time.RFC3339) + "  MIXED  APPLIED: tf i alpha,beta test apply -refresh=false | CANCELLED: tf i demo prod apply planjson=" + id + " +1 +terraform_data.SENSITIVE  total=4472ms tf=3000ms (init=1.00s apply=2000ms)  [terminal, menu]\n"
 	f.put(path, line)
 	f.put(strings.Replace(path, "/tf/", "/ops/", 1), strings.ReplaceAll(line, "demo", "other"))
-	got := f.call("", "logs", "-v")
+	got := f.call("logs", "-v")
 	if !strings.Contains(got, "total=4.47s tf=3.00s (init=1.00s apply=2.00s)") || strings.Count(got, "APPLIED") != 2 || !strings.Contains(got, "CANCELLED") || strings.Contains(got, "other") || strings.Contains(got, "terraform_data") {
 		t.Fatal(got)
 	}
 	f.put("tmp/terraform-plans/"+id+".plan.json", plan)
-	if got = f.call("", "logs", "-v", id); strings.Contains(got, "terraform_data") {
+	if got = f.call("logs", "-v", id); strings.Contains(got, "terraform_data") {
 		t.Fatal("legacy log unexpectedly read a plan file")
 	}
 	report := "tmp/terraform-plans/infra.demo.prod.apply.20260102-000000." + id + ".review.html"
 	f.put(report, `<meta name="review-id" content="aaaaaaaaaaaa">`)
-	f.call("", "logs", "--web")
+	f.call("logs", "--web")
 	if strings.Contains(f.read(page), "Open review") {
 		t.Fatal("mismatched review")
 	}
 	f.put(report, `<meta name="review-id" content="abc123456789">`)
-	f.call("", "logs", "--web")
+	f.call("logs", "--web")
 	if !strings.Contains(f.read(page), "../../../"+report) {
 		t.Fatal("missing link")
 	}
-	b, _ := os.ReadFile(filepath.Join(f.root, path))
-	if string(b) != line {
+	if testutil.Read(t, filepath.Join(f.root, path)) != line {
 		t.Fatal("modified source log")
 	}
 }
@@ -110,24 +103,14 @@ func TestNativeRecord(t *testing.T) {
 	f.put(name(7), "")
 	f.put(name(6), "")
 	doc, err := planaudit.Decode(strings.NewReader(plan))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.Must(t, err)
 	changes, _, err := doc.Analyze()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.Must(t, err)
 	appendRun := func() {
 		t.Helper()
-		a, err := core.Open(f.root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer a.Close()
+		a := testutil.Open(t, f.root)
 		err = runlog.Append(a, runlog.Event{RunID: "test", Source: "cli", Layer: "base", Stack: "demo", Command: "plan", Args: []string{"-var=SENSITIVE", "-refresh=false"}, Outcome: "CHANGES", DurationMS: runlog.Durations{Total: 900, Terraform: 750}, PlanID: id, Changes: &changes})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.Must(t, err)
 	}
 	appendRun()
 	if _, err := os.Stat(filepath.Join(f.root, name(7))); !os.IsNotExist(err) {
@@ -137,22 +120,22 @@ func TestNativeRecord(t *testing.T) {
 	if !strings.Contains(f.read(name(0)), "redacted") {
 		t.Fatal("missing masked flag")
 	}
-	if v := f.call("", "logs", "-v"); !strings.Contains(v, "total=0.90s tf=0.75s") || !strings.Contains(v, "+module.site") {
+	if v := f.call("logs", "-v"); !strings.Contains(v, "total=0.90s tf=0.75s") || !strings.Contains(v, "+module.site") {
 		t.Fatal(v)
 	}
-	got := f.call("", "logs", "-v", "DEMO", "-d", "1", "--resource", "WEB")
+	got := f.call("logs", "-v", "DEMO", "-d", "1", "--resource", "WEB")
 	if !strings.Contains(got, "+1 ~1 -1 ±1 +module.site[*].terraform_data.web[0]") || strings.Contains(got, "APPLIED") {
 		t.Fatal(got)
 	}
-	if got = f.call("", "logs", "-v", id); strings.Contains(got, "ignore") || !strings.Contains(got, "±terraform_data.swap") {
+	if got = f.call("logs", "-v", id); strings.Contains(got, "ignore") || !strings.Contains(got, "±terraform_data.swap") {
 		t.Fatal(got)
 	}
-	if got = f.call("", "logs", "SWAP"); !strings.Contains(got, "+1 ~1 -1 ±1") || strings.Contains(got, "terraform_data") {
+	if got = f.call("logs", "SWAP"); !strings.Contains(got, "+1 ~1 -1 ±1") || strings.Contains(got, "terraform_data") {
 		t.Fatal(got)
 	}
 	t.Setenv("RUN_LOG", "0")
 	appendRun()
-	if strings.Count(f.call("", "logs"), "CHANGES") != 1 {
+	if strings.Count(f.call("logs"), "CHANGES") != 1 {
 		t.Fatal("opt out ignored")
 	}
 }
@@ -164,7 +147,7 @@ func TestCustomView(t *testing.T) {
 		day := f.now.AddDate(0, 0, -n)
 		f.put("tmp/executions/tf/"+day.Format(time.DateOnly)+".log", fmt.Sprintf("%s  OK  tf b %s plan  total=1s  [terminal]\n", day.Format(time.RFC3339), stack))
 	}
-	if v := f.call("", "daily"); !strings.Contains(v, "demo") || strings.Contains(v, "beta") {
+	if v := f.call("daily"); !strings.Contains(v, "demo") || strings.Contains(v, "beta") {
 		t.Fatal(v)
 	}
 	f.fail("logs", "-d", "3")
@@ -179,10 +162,10 @@ func TestCustomView(t *testing.T) {
 
 func TestConfigCheck(t *testing.T) {
 	f := setup(t)
-	f.call("", "config-check")
+	f.call("config-check")
 	const version = "schemaVersion: 1\n"
 	f.put(config, version+"plugins: {demo: {commands: [daily]}, inactive: {enabled: false, commands: [hidden]}}")
-	help := f.call("", "help")
+	help := f.call("help")
 	if !strings.Contains(help, "daily") || strings.Contains(help, "hidden") {
 		t.Fatal(help)
 	}
@@ -202,8 +185,8 @@ func TestConfigCheck(t *testing.T) {
 	f.put("tf/customize/go/daily/view.yaml", "apiVersion: 1\nfilter: {typo: demo}")
 	f.fail("config-check")
 	f.fail("daily")
-	f.call("", "logs")
-	f.call("", "help")
+	f.call("logs")
+	f.call("help")
 	f.put(config, version+"extensions: [daily]\nplugins: {demo: {commands: [daily]}}")
 	f.fail("help")
 }
@@ -220,9 +203,7 @@ func TestDashboardReportScope(t *testing.T) {
 		f.put(name, `<meta name="review-id" content="`+item.key+`">`)
 		if item.stack == "old" {
 			old := f.now.AddDate(0, 0, -2)
-			if err := os.Chtimes(filepath.Join(f.root, name), old, old); err != nil {
-				t.Fatal(err)
-			}
+			testutil.Must(t, os.Chtimes(filepath.Join(f.root, name), old, old))
 		}
 	}
 	for _, test := range []struct {
@@ -232,7 +213,7 @@ func TestDashboardReportScope(t *testing.T) {
 		{nil, true, true}, {[]string{"--stack", "demo"}, true, false}, {[]string{"--resource", "absent"}, false, false},
 		{[]string{"--resource", "web"}, true, false}, {[]string{"--env", "absent"}, false, false},
 	} {
-		f.call("", append([]string{"dashboard", "--offline", "-d", "1"}, test.args...)...)
+		f.call(append([]string{"dashboard", "--offline", "-d", "1"}, test.args...)...)
 		html := f.read(dashboard)
 		if strings.Contains(html, "base.demo.plan.") != test.demo || strings.Contains(html, "base.other.plan.") != test.other || strings.Contains(html, "base.old.plan.") {
 			t.Fatalf("incorrect report scope %v", test.args)
@@ -249,15 +230,15 @@ func TestRedirectedOutput(t *testing.T) {
 	f.fail("dashboard", "--offline")
 }
 
-func TestIndependentDashboard(t *testing.T) {
-	f := setup(t)
-	got := strings.TrimSpace(f.call("", "dashboard", "--offline"))
-	if got != filepath.Join(f.root, "tf/tmp/dashboard/index.html") {
-		t.Fatal(got)
-	}
-	html := f.read("tf/tmp/dashboard/index.html")
-	if !strings.Contains(html, "tfgo · Explorer") || strings.Contains(html, "DATA_HERE") {
-		t.Fatal("missing embedded dashboard")
+func TestDisplayVersion(t *testing.T) {
+	for input, want := range map[string]string{
+		"v0.0.0-20260101000000-abcdef012345+dirty": "v0.0.1-dev+abcdef0.dirty",
+		"v0.0.2-0.20260101000000-abcdef012345":     "v0.0.2-dev+abcdef0",
+		"v0.1.0":                                   "v0.1.0",
+	} {
+		if got := displayVersion(input); got != want {
+			t.Errorf("%s: got %s, want %s", input, got, want)
+		}
 	}
 }
 
@@ -270,7 +251,7 @@ func TestGlobalHelpOutsideProject(t *testing.T) {
 			t.Fatalf("%s: %v, %q", flag, err, out.String())
 		}
 	}
-	if err := run([]string{"config-check"}, strings.NewReader(""), &strings.Builder{}); err == nil {
+	if err := run([]string{"config-check"}, strings.NewReader(""), io.Discard); err == nil {
 		t.Fatal("project command accepted without a checkout")
 	}
 }
@@ -286,7 +267,10 @@ func TestDashboardRecovery(t *testing.T) {
 	f.put(state, `{"version":4,"outputs":{"sample":{"value":"demo-first","type":"string"},"extra":{"sensitive":true,"value":"SENSITIVE"}}}`)
 	check := func(stale, visible bool) {
 		t.Helper()
-		f.call("", "dashboard", "--offline")
+		path := strings.TrimSpace(f.call("dashboard", "--offline"))
+		if path != filepath.Join(f.root, "tf/tmp/dashboard/index.html") {
+			t.Fatal(path)
+		}
 		html := f.read("tf/tmp/dashboard/index.html")
 		if strings.Contains(html, `"stale":true`) != stale || strings.Contains(html, "demo-first") != visible {
 			t.Fatal("unexpected last snapshot or projection")
@@ -299,4 +283,11 @@ func TestDashboardRecovery(t *testing.T) {
 	check(false, false)
 	f.put(state, `{"version":4,"outputs":{}}`)
 	check(false, false)
+}
+
+func TestRootOutputFailure(t *testing.T) {
+	writer := testutil.FailMessage("")
+	if err := run([]string{"--root", t.TempDir(), "root"}, nil, writer); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("expected closed pipe, got %v", err)
+	}
 }

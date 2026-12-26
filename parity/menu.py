@@ -30,11 +30,13 @@ master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
 before = termios.tcgetattr(slave)
 os.environ["TERM"] = "xterm-256color"
+if mode in ("cancel", "confirm-skip", "local"):
+    os.environ["NO_COLOR"] = "1"
 args = ["i", "web", "uat", "-pt"] if mode == "target" else ["b", "-p"]
 if mode == "ops":
     args = ["ops", "pick"]
 if mode.startswith("confirm-"):
-    args = ["b", "demo,platform", "-a"]
+    args = ["b", "demo" if mode == "confirm-tamper" else "demo,platform", "-a"]
 if mode == "local":
     args = ["b", "demo", "-p", "-t"]
 if mode == "apply-target":
@@ -49,6 +51,7 @@ with subprocess.Popen([binary, *args], stdin=slave, stderr=slave,
             os.write(master, b"none\r")
             frame = expect(b"Tab Choose one")
             if mode == "local":
+                assert "Plan · Select target".encode() in frame and b"Enter All instances" in frame
                 if b"terraform_data.sample" not in frame:
                     raise RuntimeError("local resource missing")
                 os.write(master, b"sample\r")
@@ -81,12 +84,19 @@ with subprocess.Popen([binary, *args], stdin=slave, stderr=slave,
                 raise RuntimeError("spinner missing or overwrote diagnostics")
             os.write(master, b"\x03")
         elif mode.startswith("confirm-"):
-            expect(b"apply flags")
+            expect("apply flags · 2 workspaces · demo  platform".encode() if mode == "confirm-skip" else b"apply flags")
             os.write(master, b"custom\r")
-            expect(b"Enter Submit")
+            frame = expect(b"Enter Submit")
+            if mode == "confirm-skip":
+                assert b"-refresh=false -parallelism=4" in frame
             os.write(master, b"-parallelism=4\r")
-            expect(b"s skip")
-            if mode == "confirm-interrupt":
+            expect(b"[y/N]" if mode == "confirm-tamper" else b"s skip")
+            if mode == "confirm-tamper":
+                plan, = Path("tf/tmp/plans").glob("base.demo.apply.*.tfplan")
+                plan.write_text("changed after review")
+                os.write(master, b"yes\r")
+                expect(b"saved plan changed during review")
+            elif mode == "confirm-interrupt":
                 child.send_signal(signal.SIGINT)
             elif mode == "confirm-skip":
                 second_start = time.monotonic()
@@ -98,7 +108,10 @@ with subprocess.Popen([binary, *args], stdin=slave, stderr=slave,
             else:
                 os.write(master, b"n\r")
         elif mode == "cancel":
-            expect(b"platform")
+            frame = expect(b"Esc Cancel")
+            assert b"Type to filter" in frame and "↑↓ Move".encode() in frame
+            os.write(master, b"\tzzz")
+            assert b"0/2" in expect(b"No matches")
             os.write(master, b"\x03")
         elif mode != "local":
             expect(b"platform")
@@ -132,6 +145,8 @@ with subprocess.Popen([binary, *args], stdin=slave, stderr=slave,
                 assert last["execution"] == [{"address":"terraform_data.sample","action":"create","status":"SUCCESS"}]
                 assert ms["apply"] <= (time.monotonic() - approval) * 1000
                 assert ms["terraform"] <= ms["total"] <= (time.monotonic() - second_start) * 1000 - 240
+            elif mode == "confirm-tamper":
+                assert last["outcome"] == "FAILED" and "apply" not in ms
             else:
                 assert "execution" not in last and last["outcome"] == "CANCELLED" and last["exitCode"] == 130 and "apply" not in ms
         flags = termios.ICANON | termios.ECHO | termios.ISIG

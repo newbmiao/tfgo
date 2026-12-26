@@ -4,6 +4,7 @@ package workspace
 
 import (
 	"bytes"
+	"github.com/newbmiao/tfgo/internal/testutil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,17 +17,22 @@ import (
 	"github.com/newbmiao/tfgo/plugins/runlog"
 )
 
+func cleanupProcessGroup(t *testing.T, group int) {
+	t.Helper()
+	if err := syscall.Kill(group, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+		t.Errorf("clean up process group: %v", err)
+	}
+}
+
 // Run the wrapper and fake provider in their own terminal-like process group.
 func TestBatchInterrupt(t *testing.T) {
 	if root := os.Getenv("TFGO_INTERRUPT_FIXTURE"); root != "" {
 		a, err := core.Open(root)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.Must(t, err)
 		a.RunLog.Enabled = true
 		r := Request{Op: "apply", Batch: true, Units: []Unit{{"base", "one", ""}, {"base", "two", ""}}}
 		err = execute(a, r, os.Stdin, os.Stdout, os.Stderr)
-		a.Close()
+		testutil.Must(t, a.Close())
 		os.Exit(ExitCode(err))
 	}
 	for _, mode := range []string{"graceful", "force"} {
@@ -40,20 +46,16 @@ trap 'echo stopping >stopping; while [ ! -f release ]; do /bin/sleep 0.02; done;
 echo ready >ready
 while :; do /bin/sleep 0.02; done
 `
-			if err := os.WriteFile(filepath.Join(root, "terraform"), []byte(stub), 0700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.Write(t, filepath.Join(root, "terraform"), stub, 0700)
 			c := exec.Command(os.Args[0], "-test.run=^TestBatchInterrupt$")
 			c.Dir = root
 			c.Env = []string{"PATH=" + root, "HOME=" + root, "TFGO_INTERRUPT_FIXTURE=" + root}
 			c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 			var output bytes.Buffer
 			c.Stdout, c.Stderr = &output, &output
-			if err := c.Start(); err != nil {
-				t.Fatal(err)
-			}
+			testutil.Must(t, c.Start())
 			group := -c.Process.Pid
-			defer syscall.Kill(group, syscall.SIGKILL)
+			defer cleanupProcessGroup(t, group)
 			exited := make(chan error, 1)
 			go func() { exited <- c.Wait() }()
 			waitFor := func(name string) {
@@ -70,40 +72,39 @@ while :; do /bin/sleep 0.02; done
 				}
 			}
 			waitFor("ready")
-			if err := syscall.Kill(group, syscall.SIGINT); err != nil {
-				t.Fatal(err)
-			}
+			testutil.Must(t, syscall.Kill(group, syscall.SIGINT))
 			waitFor("stopping")
 			select {
-			case <-exited:
-				t.Fatal("wrapper exited during cleanup")
+			case err := <-exited:
+				t.Fatalf("wrapper exited during cleanup: %v", err)
 			case <-time.After(100 * time.Millisecond):
 			}
 			if mode == "force" {
-				if err := syscall.Kill(group, syscall.SIGINT); err != nil {
-					t.Fatal(err)
-				}
-			} else if err := os.WriteFile(filepath.Join(root, "release"), nil, 0600); err != nil {
-				t.Fatal(err)
+				testutil.Must(t, syscall.Kill(group, syscall.SIGINT))
+			} else {
+				testutil.Write(t, filepath.Join(root, "release"), "", 0600)
 			}
 			select {
-			case <-exited:
+			case err := <-exited:
+				if err == nil {
+					t.Fatal("interrupted wrapper returned success")
+				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("wrapper did not exit")
 			}
 			if c.ProcessState.ExitCode() != 130 || !strings.Contains(output.String(), "Cancelling") || exists(filepath.Join(root, "done")) != (mode == "graceful") {
 				t.Fatalf("exit %v: %s", c.ProcessState, output.String())
 			}
-			calls, _ := os.ReadFile(filepath.Join(root, "calls"))
-			if strings.Count(string(calls), "\n") != 2 || strings.Contains(string(calls), "base/two") {
+			calls := testutil.Read(t, filepath.Join(root, "calls"))
+			if strings.Count(calls, "\n") != 2 || strings.Contains(calls, "base/two") {
 				t.Fatalf("unexpected calls %s", calls)
 			}
 			files, _ := filepath.Glob(filepath.Join(root, runlog.Folder, "*.jsonl"))
 			if len(files) != 1 {
 				t.Fatalf("logs: %v", files)
 			}
-			data, _ := os.ReadFile(files[0])
-			if bytes.Count(data, []byte("\n")) != 1 || !bytes.Contains(data, []byte(`"outcome":"CANCELLED"`)) {
+			data := testutil.Read(t, files[0])
+			if strings.Count(data, "\n") != 1 || !strings.Contains(data, `"outcome":"CANCELLED"`) {
 				t.Fatalf("unexpected log %s", data)
 			}
 		})

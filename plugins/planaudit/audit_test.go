@@ -8,18 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/newbmiao/tfgo/internal/core"
+	"github.com/newbmiao/tfgo/internal/testutil"
 )
 
 func TestAuditRetentionBoundary(t *testing.T) {
-	a, err := core.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
-	if err := a.Prepare("plans"); err != nil {
-		t.Fatal(err)
-	}
+	a := testutil.Open(t, t.TempDir())
+	testutil.Must(t, a.Prepare("plans"))
 	a.Now = time.Date(2026, 1, 7, 12, 0, 0, 0, a.Zone)
 	a.RunLog.RetentionDays = 7
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, a.Zone)
@@ -36,34 +30,35 @@ func TestAuditRetentionBoundary(t *testing.T) {
 		{"manual.review.html", old, true}, {"manual.plan.json", old, true}, {"saved.tfplan", old, true}, {"saved.txt", old, true},
 	} {
 		path := filepath.Join(a.Name(), Native, tc.name)
-		if err := os.WriteFile(path, nil, 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(path, tc.at, tc.at); err != nil {
-			t.Fatal(err)
-		}
-		if err := Rotate(a); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Must(t, os.WriteFile(path, nil, 0600))
+		testutil.Must(t, os.Chtimes(path, tc.at, tc.at))
+		testutil.Must(t, Rotate(a))
 		if _, err := os.Stat(path); (err == nil) != tc.keep || err != nil && !os.IsNotExist(err) {
 			t.Fatalf("unexpected retention for %s: %v", tc.name, err)
 		}
 	}
 }
 
+func decodePlan(t *testing.T, data string) *Document {
+	t.Helper()
+	doc, err := Decode(strings.NewReader(data))
+	testutil.Must(t, err)
+	return doc
+}
+
+func renderReview(t *testing.T, doc *Document) string {
+	t.Helper()
+	var out strings.Builder
+	testutil.Must(t, doc.render(&out, "abc123456789", "demo", nil))
+	return out.String()
+}
+
 func TestDecodedPlanReview(t *testing.T) {
-	doc, err := Decode(strings.NewReader(`{"planned_values":{},"resource_drift":[{"address":"terraform_data.refresh_only","change":{"actions":["update"],"after":{"count":42}}}],"resource_changes":[{"address":"terraform_data.demo","change":{"actions":["delete","create"],"after":{"password":"PRIVATE","count":23},"after_sensitive":{"count":true,"password":true}}}]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	doc := decodePlan(t, `{"planned_values":{},"resource_drift":[{"address":"terraform_data.refresh_only","change":{"actions":["update"],"after":{"count":42}}}],"resource_changes":[{"address":"terraform_data.demo","change":{"actions":["delete","create"],"after":{"password":"PRIVATE","count":23},"after_sensitive":{"count":true,"password":true}}}]}`)
 	if changes, yes, err := doc.Analyze(); err != nil || !yes || len(changes.Replace) != 1 || changes.Replace[0] != "terraform_data.demo" {
 		t.Fatal(yes, err)
 	}
-	var out strings.Builder
-	if err := doc.render(&out, "abc123456789", "demo"); err != nil {
-		t.Fatal(err)
-	}
-	html := out.String()
+	html := renderReview(t, doc)
 	if strings.Contains(html, "refresh_only") {
 		t.Fatal("refresh drift appeared in the planned changes review")
 	}
@@ -78,10 +73,7 @@ func TestDecodedPlanReview(t *testing.T) {
 		{`{"planned_values":{},"resource_changes":[{"change":{"actions":["no-op"]}}]}`, false, false},
 		{`{"planned_values":{},"resource_changes":[{"change":{"actions":["unsupported"]}}]}`, false, true},
 	} {
-		d, err := Decode(strings.NewReader(tc.json))
-		if err != nil {
-			t.Fatal(err)
-		}
+		d := decodePlan(t, tc.json)
 		if _, yes, err := d.Analyze(); yes != tc.changed || (err != nil) != tc.invalid {
 			t.Fatalf("unexpected result %t %v", yes, err)
 		}
@@ -114,10 +106,7 @@ func TestReviewPreview(t *testing.T) {
 	if _, ok := cmp.compare("managed_rule[0].exclusion", d); ok {
 		t.Fatal("masked preview")
 	}
-	doc, err := Decode(strings.NewReader(`{"planned_values":{},"configuration":{"root_module":{"resources":[{"address":"route.demo","expressions":{"rule_set_id":{"references":["rules.demo","each.key"]}}}]}},"resource_changes":[{"address":"rules.demo[\"a\"]","change":{"after":{"name":"headers"},"after_unknown":{"id":true}}}]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	doc := decodePlan(t, `{"planned_values":{},"configuration":{"root_module":{"resources":[{"address":"route.demo","expressions":{"rule_set_id":{"references":["rules.demo","each.key"]}}}]}},"resource_changes":[{"address":"rules.demo[\"a\"]","change":{"after":{"name":"headers"},"after_unknown":{"id":true}}}]}`)
 	for _, hide := range []bool{false, true} {
 		doc.Resources[0].Change.NewMask = map[string]any{"name": hide}
 		c := card{Fields: []field{{"rule_set_id", "—", "Known after apply"}}}

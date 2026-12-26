@@ -31,7 +31,7 @@ func active(address string) bool {
 	if err != nil {
 		return false
 	}
-	defer resp.Body.Close()
+	_ = resp.Body.Close() // Only the response headers are used.
 	return resp.StatusCode == http.StatusNoContent && resp.Header.Get("X-Tfgo") == "dashboard"
 }
 
@@ -52,7 +52,7 @@ func reuse(a *core.App, launch func() (string, error)) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer lock.Close()
+	defer lock.Close() //nolint:errcheck // Lock handle only, no data written.
 	if err = exclusive(lock); err != nil {
 		return "", err
 	}

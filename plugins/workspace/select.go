@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -75,11 +76,7 @@ func Parse(a *core.App, args []string) (Request, error) {
 		if err != nil {
 			return r, err
 		}
-		for _, u := range all {
-			if u.Key() == key {
-				r.Units = []Unit{u}
-			}
-		}
+		r.Units = []Unit{all[slices.Index(choices, key)]}
 	case args[0] == "all":
 		r.Units, r.Batch, args = all, true, args[1:]
 	case layer == "base":
@@ -145,14 +142,12 @@ func (r *Request) parseMenu(a *core.App, args []string) error {
 		}
 	}
 	if r.Op == "" {
-		r.Op = a.Workspace.InteractiveDefault
-		if val := os.Getenv("TF_FEATURE_INTERACTIVE_DEFAULT"); val != "" {
-			r.Op = val
-		}
-		if r.Op != "plan" && r.Op != "apply" {
+		r.Op = cmp.Or(os.Getenv("TF_FEATURE_INTERACTIVE_DEFAULT"), a.Workspace.InteractiveDefault)
+		if !r.planning() {
 			return errors.New("invalid interactive default")
 		}
 	}
+	r.PickOutput = r.Op == "output" && len(args) == 0
 	if len(args) > 0 {
 		if r.Op != "output" || len(args) != 1 || strings.HasPrefix(args[0], "-") {
 			return errors.New("unexpected menu arguments")
@@ -163,30 +158,29 @@ func (r *Request) parseMenu(a *core.App, args []string) error {
 }
 
 func (r *Request) menu(a *core.App, args []string) error {
-	if err := r.parseMenu(a, args); err != nil {
+	if err := r.parseMenu(a, args); err != nil || !r.planning() {
 		return err
 	}
-	if r.Op == "plan" || r.Op == "apply" {
-		choices := []string{"-refresh=false", "-refresh-only", "-refresh=false -parallelism=1", "-parallelism=1", "none"}
-		if r.Op == "plan" {
-			choices[1] += " -detailed-exitcode"
-			choices = append(choices, "-refresh=false -lock=false")
-		}
-		if !a.PlanAudit.SaveJSON {
-			choices = append(choices, "-refresh=false --save-plan")
-		}
-		const custom = "Custom flags…"
-		flags, err := ui.Pick(a.UI, r.flagsTitle(), append(choices, custom))
-		if err != nil {
-			return err
-		}
-		if flags == custom {
-			r.Args, err = ui.Input(a.UI, r.flagsTitle(), "-refresh=false -parallelism=4", customFlags)
-			return err
-		}
-		if flags != "none" {
-			r.Args = strings.Fields(flags)
-		}
+	choices := []string{"-refresh=false", "-refresh-only", "-refresh=false -parallelism=1", "-parallelism=1", "none"}
+	if r.Op == "plan" {
+		choices[1] += " -detailed-exitcode"
+		choices = append(choices, "-refresh=false -lock=false")
+	}
+	if !a.PlanAudit.SaveJSON {
+		choices = append(choices, "-refresh=false --save-plan")
+	}
+	const custom = "Custom flags…"
+	title := r.flagsTitle()
+	flags, err := ui.Pick(a.UI, title, append(choices, custom))
+	if err != nil {
+		return err
+	}
+	if flags == custom {
+		r.Args, err = ui.Input(a.UI, title, "-refresh=false -parallelism=4", customFlags)
+		return err
+	}
+	if flags != "none" {
+		r.Args = strings.Fields(flags)
 	}
 	return nil
 }

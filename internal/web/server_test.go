@@ -3,6 +3,7 @@ package web
 import (
 	"crypto/rand"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -11,7 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/newbmiao/tfgo/internal/core"
+	"github.com/newbmiao/tfgo/internal/testutil"
 )
 
 func TestPrivatePages(t *testing.T) {
@@ -52,13 +53,13 @@ func TestDashboardIdle(t *testing.T) {
 		defer timer.Stop()
 		handler := s.handler("localhost", "/session/")
 		time.Sleep(14 * time.Minute)
-		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "http://localhost/session/ping", nil))
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://localhost/session/ping", nil))
 		time.Sleep(14 * time.Minute)
 		synctest.Wait()
 		if expired.Load() {
 			t.Fatal("valid request did not renew session")
 		}
-		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "http://localhost/other/ping", nil))
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://localhost/other/ping", nil))
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		if !expired.Load() {
@@ -68,15 +69,7 @@ func TestDashboardIdle(t *testing.T) {
 }
 
 func TestReuseDashboard(t *testing.T) {
-	checkout := func() *core.App {
-		a, err := core.Open(t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { a.Close() })
-		return a
-	}
-	first, other := checkout(), checkout()
+	first, other := testutil.Open(t, t.TempDir()), testutil.Open(t, t.TempDir())
 	var starts atomic.Int32
 	launch := func() (string, error) {
 		starts.Add(1)
@@ -113,9 +106,7 @@ func TestReuseDashboard(t *testing.T) {
 		t.Fatal("expected one cached session", err)
 	}
 	old := time.Unix(1, 0)
-	if err := os.Chtimes(files[0], old, old); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Must(t, os.Chtimes(files[0], old, old))
 	if got, err := reuse(first, launch); err != nil || got == address || !active(got) {
 		t.Fatal("reused an outdated server", err)
 	}
@@ -126,13 +117,11 @@ func TestReuseDashboard(t *testing.T) {
 		t.Fatal("accepted external endpoint")
 	}
 	// An unreachable or stale session must not be returned.
-	stale := checkout()
+	stale := testutil.Open(t, t.TempDir())
 	closed := httptest.NewServer(nil)
 	closed.Close()
 	_, err = reuse(stale, func() (string, error) { return closed.URL + "/" + rand.Text() + "/index.html", nil })
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.Must(t, err)
 	if got, err := reuse(stale, launch); err != nil || !active(got) {
 		t.Fatal("stale session not replaced", err)
 	}

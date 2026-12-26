@@ -1,60 +1,79 @@
 package planaudit
 
 import (
+	"encoding/json"
 	"fmt"
-	"github.com/newbmiao/tfgo/internal/core"
+	"io"
 	"strings"
+
+	"github.com/newbmiao/tfgo/internal/audit"
+	"github.com/newbmiao/tfgo/internal/core"
 )
 
 const Folder = "tmp/terraform-plans/"
 const Native = core.RuntimeDir + "/plans/"
 
-type Changes struct {
-	Create  []string `json:"create,omitempty"`
-	Update  []string `json:"update,omitempty"`
-	Delete  []string `json:"delete,omitempty"`
-	Replace []string `json:"replace,omitempty"`
+type Changes = audit.Changes
+type Counts = audit.Counts
+
+type diff struct {
+	Actions       []string
+	Before, After any
+	OldMask       any `json:"before_sensitive"`
+	NewMask       any `json:"after_sensitive"`
+	Unknown       any `json:"after_unknown"`
 }
 
-func (c *Changes) groups() [4][]string {
-	return [4][]string{c.Create, c.Update, c.Delete, c.Replace}
+func (d diff) changed() bool { return len(d.Actions) > 0 && d.Actions[0] != "no-op" }
+
+type Document struct {
+	comparisons   map[string]comparisons
+	Complete      *bool
+	Errored       bool
+	Configuration struct {
+		Root moduleConfig `json:"root_module"`
+	} `json:"configuration"`
+	Planned   *struct{} `json:"planned_values"`
+	Resources []struct {
+		Address, Type string
+		Change        diff
+	} `json:"resource_changes"`
+	Outputs map[string]diff `json:"output_changes"`
 }
 
-func (c *Changes) Redact() {
-	for _, group := range c.groups() {
-		for i, addr := range group {
-			group[i] = core.Address(addr)
+func Decode(r io.Reader) (*Document, error) {
+	var data Document
+	dec := json.NewDecoder(r)
+	if dec.Decode(&data) != nil || dec.Decode(new(any)) != io.EOF || data.Planned == nil {
+		return nil, fmt.Errorf("invalid plan document")
+	}
+	return &data, nil
+}
+
+func (data *Document) Analyze() (Changes, bool, error) {
+	var changes Changes
+	for _, r := range data.Resources {
+		var group *[]string
+		switch strings.Join(r.Change.Actions, ",") {
+		case "create":
+			group = &changes.Create
+		case "update":
+			group = &changes.Update
+		case "delete":
+			group = &changes.Delete
+		case "create,delete", "delete,create":
+			group = &changes.Replace
+		case "no-op", "read":
+			continue
+		default:
+			return Changes{}, false, fmt.Errorf("unsupported plan action")
+		}
+		*group = append(*group, core.Address(r.Address))
+	}
+	for _, out := range data.Outputs {
+		if out.changed() {
+			return changes, true, nil
 		}
 	}
-}
-
-var signs = [...]string{"+", "~", "-", "±"}
-
-func (c *Changes) Details() []string {
-	if c == nil {
-		return nil
-	}
-	var result []string
-	for i, group := range c.groups() {
-		for _, addr := range group {
-			result = append(result, signs[i]+addr)
-		}
-	}
-	return result
-}
-
-type Counts struct{ Create, Update, Delete, Replace int }
-
-func (c *Changes) Counts() Counts {
-	return Counts{len(c.Create), len(c.Update), len(c.Delete), len(c.Replace)}
-}
-
-func (c Counts) Summary() string {
-	var parts []string
-	for i, n := range [...]int{c.Create, c.Update, c.Delete, c.Replace} {
-		if n > 0 {
-			parts = append(parts, fmt.Sprintf("%s%d", signs[i], n))
-		}
-	}
-	return strings.Join(parts, " ")
+	return changes, changes.Counts() != (Counts{}), nil
 }

@@ -2,7 +2,6 @@ package workspace
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -20,7 +19,7 @@ func (r *Request) targets(a *core.App, errOut io.Writer) error {
 	if !r.Target {
 		return nil
 	}
-	if r.Op != "plan" && r.Op != "apply" {
+	if !r.planning() {
 		return errors.New("targets require plan or apply")
 	}
 	if len(r.Units) == 0 {
@@ -66,7 +65,7 @@ func (r *Request) pickTarget(a *core.App, errOut io.Writer) (string, error) {
 func stateTargets(a *core.App, u Unit, op, block string, errOut io.Writer) ([]string, error) {
 	errOut, stop := ui.Loading(errOut)
 	defer stop()
-	fmt.Fprintf(errOut, "Loading %s targets for %s…\n", op, u.Label())
+	diagnostic(errOut, "Loading", op, "targets for", u.Label()+"…")
 	var state strings.Builder
 	req := Request{Units: []Unit{u}, Op: "state", Args: []string{"list"}}
 	if block != "" {

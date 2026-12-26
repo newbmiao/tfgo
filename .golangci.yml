@@ -1,0 +1,28 @@
+version: "2"
+linters:
+  default: none
+  enable: [govet, staticcheck, unused, ineffassign, unconvert, modernize, usestdlibvars, errcheck, dupl, gocognit, revive, gocritic]
+  settings:
+    staticcheck:
+      checks: ["SA*"]
+    gocognit:
+      min-complexity: 40
+    dupl:
+      threshold: 150
+    revive:
+      enable-default-rules: true
+      rules:
+        - name: exported
+          disabled: true
+        - name: package-comments
+          disabled: true
+  exclusions:
+    rules:
+      # Interactive prompts are complete sentences.
+      - linters: [revive]
+        path: '^(internal/ui/picker_test|plugins/workspace/select)\.go$'
+        text: 'error-strings:'
+      # After Ctrl+C we wait for cleanup and always return the interrupt status.
+      - linters: [errcheck]
+        path: '^plugins/workspace/execute\.go$'
+        source: '^\s*(case )?<-done:?\s*$'
